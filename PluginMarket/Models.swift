@@ -126,7 +126,7 @@ final class Store {
     }
 
     /// 资源索引只建一次。旧版每次找图都递归枚举整个 Bundle（900+ 文件），是卡顿主因之一。
-    private lazy var resourceIndex: [String: URL] = {
+    @ObservationIgnored private lazy var resourceIndex: [String: URL] = {
         var index: [String: URL] = [:]
         if let root = Bundle.main.resourceURL,
            let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
@@ -138,7 +138,7 @@ final class Store {
         resourceIndex["\(name).\(ext)"] ?? Bundle.main.url(forResource: name, withExtension: ext)
     }
 
-    private let imageCache = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let imageCache = NSCache<NSString, UIImage>()
     func image(_ name: String) -> UIImage? {
         if let hit = imageCache.object(forKey: name as NSString) { return hit }
         guard let url = resourceURL(name, "jpg") else { return nil }
@@ -178,7 +178,7 @@ final class Store {
         }
         switch aResult {
         case .added(let n) where n > 0: showToast("已同步：新装了 \(n) 个技能")
-        case .ok: showToast("已是最新")
+        case .added, .ok: showToast("已是最新")
         case .badCode: showToast("配对码不对，检查一下再填")
         case .failed: showToast(mOK ? "市场已更新，账号同步失败" : "同步失败，先看本地数据")
         case .unpaired: showToast(mOK ? "市场已更新" : "同步失败，先看本地数据")
@@ -272,9 +272,9 @@ final class Store {
         showToast("已复制，粘贴发给你的 Muse")
     }
 
-    private var toastToken = 0
-    private var lastToastText = ""
-    private var lastToastAt = Date.distantPast
+    @ObservationIgnored private var toastToken = 0
+    @ObservationIgnored private var lastToastText = ""
+    @ObservationIgnored private var lastToastAt = Date.distantPast
     func showToast(_ text: String) {
         // 去重：同一句话 8 秒内只弹一次，杜绝「市场已更新」反复弹
         let now = Date()
