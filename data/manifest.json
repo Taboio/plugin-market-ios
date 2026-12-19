@@ -1,0 +1,216 @@
+{
+ "version": 1,
+ "updatedAt": "2026-12-20 02:31",
+ "categories": {
+  "ai-maestro": "智能体管理",
+  "ai-research": "AI 研究",
+  "analytics": "数据分析",
+  "business-marketing": "商业营销",
+  "career": "求职职场",
+  "creative-design": "创意设计",
+  "curviate": "平台运营",
+  "database": "数据库",
+  "development": "编程开发",
+  "document-processing": "文档处理",
+  "doordash": "外卖平台",
+  "enterprise-communication": "团队沟通",
+  "everyday-assistant": "日常助手",
+  "git": "Git 版本",
+  "marketing": "营销",
+  "media": "图片音视频",
+  "muse": "Muse 入门",
+  "open-banking-io": "开放银行",
+  "operations": "运维",
+  "pocketbase": "PocketBase 后端",
+  "productivity": "效率工具",
+  "railway": "云部署",
+  "scientific": "科学计算",
+  "security": "安全防护",
+  "sentry": "报错监控",
+  "sports": "体育",
+  "utilities": "小工具",
+  "video": "视频",
+  "web-data": "网页数据",
+  "web-development": "网页开发",
+  "workflow-automation": "自动化流程"
+ },
+ "keywords": {
+  "视频": "video",
+  "剪辑": "video edit",
+  "字幕": "subtitle",
+  "设计": "design",
+  "图片": "image",
+  "生图": "image prompt",
+  "抓数据": "scrap",
+  "爬虫": "scrap",
+  "部署": "deploy",
+  "服务器": "deploy server",
+  "节点": "vpn proxy",
+  "代理": "vpn proxy",
+  "自动化": "automation workflow",
+  "文档": "document pdf",
+  "表格": "spreadsheet excel",
+  "邮件": "email",
+  "翻译": "translat",
+  "写作": "writing",
+  "营销": "marketing",
+  "安全": "security",
+  "数据库": "database sql",
+  "网页": "web",
+  "编程": "development code",
+  "求职": "career resume",
+  "简历": "resume",
+  "面试": "interview",
+  "效率": "productivity",
+  "笔记": "note",
+  "日历": "calendar",
+  "旅行": "travel",
+  "健身": "fitness workout",
+  "做饭": "recipe cooking",
+  "音乐": "music audio",
+  "语音": "voice audio",
+  "三维": "3d",
+  "图标": "icon",
+  "标志": "logo",
+  "品牌": "brand",
+  "游戏": "game",
+  "金融": "finance",
+  "股票": "stock trading",
+  "健康": "health",
+  "学习": "learn study",
+  "研究": "research",
+  "论文": "paper academic",
+  "备份": "backup",
+  "监控": "monitor sentry"
+ },
+ "recommended": [
+  "getting-started-with-muse-skills",
+  "ai-video-prompts",
+  "video-editor",
+  "video-pro",
+  "subtitle-pro",
+  "ffmpeg-pro",
+  "swiftui-pro",
+  "swift-pro",
+  "github-pro",
+  "github-actions-pro",
+  "telegram-pro",
+  "vpn-pro",
+  "pdf-pro",
+  "html-to-pdf",
+  "web-scraper",
+  "ai-image-prompting",
+  "image-pro",
+  "3d-designer",
+  "dashboard-designer",
+  "paas-deploy",
+  "workflow-automation",
+  "automation-builder"
+ ],
+ "installed": [
+  {
+   "name": "swiftui-pro",
+   "title": "SwiftUI 专业写法",
+   "description": "SwiftUI 写 iOS 界面：状态管理、导航、性能优化。"
+  },
+  {
+   "name": "swift-pro",
+   "title": "Swift 语言专业写法",
+   "description": "Swift 语言功底：并发、协议、和 UIKit 配合。"
+  },
+  {
+   "name": "github-pro",
+   "title": "GitHub 高级用法",
+   "description": "GitHub 全能：Actions、PR 自动化、仓库管理。"
+  },
+  {
+   "name": "github-actions-pro",
+   "title": "GitHub Actions 打包",
+   "description": "GitHub Actions 打包流水线：缓存、矩阵构建、安全发布。"
+  },
+  {
+   "name": "telegram-pro",
+   "title": "Telegram 专业玩法",
+   "description": "Telegram 玩法：频道、群组、机器人、广播。"
+  },
+  {
+   "name": "design-resources",
+   "title": "设计资源站",
+   "description": "20 个设计师资源站清单，做页面先刷灵感再动手。"
+  },
+  {
+   "name": "ui-ux-pro-max",
+   "title": "UI/UX 设计智囊",
+   "description": "做 Space、落地页、App 预览时定风格配色。"
+  },
+  {
+   "name": "huashu-design",
+   "title": "花叔 Design",
+   "description": "设计工作流技能。"
+  },
+  {
+   "name": "muse-video-prompt-skill",
+   "title": "视频提示词",
+   "description": "写视频提示词、生成、拼接、抽帧质检。"
+  },
+  {
+   "name": "muse-xkit",
+   "title": "X 工具箱",
+   "description": "免登录读 X 帖子。"
+  },
+  {
+   "name": "muse-active-learning",
+   "title": "主动学习",
+   "description": "任务卡住时先查方法库，换方案前先问你。"
+  },
+  {
+   "name": "muse-self-guide",
+   "title": "自用指南",
+   "description": "Muse 给自己定的执行手册。"
+  },
+  {
+   "name": "muse-skill-manager",
+   "title": "技能管理中心",
+   "description": "只读盘点已装技能，不删不改。"
+  }
+ ],
+ "pages": [
+  {
+   "id": "howto",
+   "title": "怎么装技能",
+   "body": "点技能卡片上的「获取」，复制的话发给雷军，他先看内容、用中文讲清，你点头他再装。装好后这里的已装列表会自动更新，不用重装 App。"
+  }
+ ],
+ "feed": [
+  {
+   "id": "f5",
+   "date": "2026-12-20 02:14",
+   "title": "装了 telegram-pro",
+   "body": "Telegram 专业玩法：频道、群组、机器人、广播。"
+  },
+  {
+   "id": "f4",
+   "date": "2026-12-20 02:11",
+   "title": "装了 github-pro、github-actions-pro、swift-pro",
+   "body": "GitHub 高级用法、Actions 打包、Swift 语言专业写法。"
+  },
+  {
+   "id": "f3",
+   "date": "2026-12-20 02:10",
+   "title": "装了 swiftui-pro",
+   "body": "SwiftUI 写 iOS 界面：状态管理、导航、性能优化。"
+  },
+  {
+   "id": "f2",
+   "date": "2026-12-20 01:49",
+   "title": "装了 design-resources",
+   "body": "20 个设计资源站，做页面先刷灵感。"
+  },
+  {
+   "id": "f1",
+   "date": "2026-12-20 01:54",
+   "title": "插件市场上线",
+   "body": "901 个技能、31 个中文分类，点获取复制安装话术。"
+  }
+ ]
+}
