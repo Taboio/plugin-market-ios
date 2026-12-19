@@ -22,7 +22,7 @@ struct Skill: Codable, Identifiable, Hashable {
     }
     var id: String { name }
     var githubURL: String { "https://github.com/aicodedecode/awesome-muse-skills/tree/main/skills/\(name)" }
-    var displayDesc: String { zh.isEmpty ? description : zh }
+    var displayDesc: String { description }
 }
 
 struct InstalledSkill: Codable, Identifiable, Hashable {
@@ -92,7 +92,43 @@ final class Store {
         didSet { UserDefaults.standard.set(onboarded, forKey: "onboarded") }
     }
 
-    var installedNames: Set<String> { Set(manifest?.installed.map(\.name) ?? []) }
+    /// 已装匹配统一规范化：大小写、下划线/连字符差异都不影响状态显示
+    static func normalizeName(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: "_", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    var installedNames: Set<String> {
+        Set((manifest?.installed ?? []).map { Self.normalizeName($0.name) })
+    }
+    func isInstalled(_ skill: Skill) -> Bool {
+        paired && installedNames.contains(Self.normalizeName(skill.name))
+    }
+    var installedCount: Int { paired ? (manifest?.installed.count ?? 0) : 0 }
+
+    /// 按手机系统语言显示：中文系统用中文简介/分类名，其他语言用原文
+    var systemLanguage: String {
+        Locale.preferredLanguages.first ?? Locale.current.identifier
+    }
+    var prefersChinese: Bool { systemLanguage.lowercased().hasPrefix("zh") }
+    /// 设备端翻译缓存（新抓技能的简介/分类名），持久保存
+    var translatedText: [String: String] =
+        UserDefaults.standard.dictionary(forKey: "translatedText") as? [String: String] ?? [:] {
+        didSet { UserDefaults.standard.set(translatedText, forKey: "translatedText") }
+    }
+    func displayDescription(_ skill: Skill) -> String {
+        if prefersChinese {
+            if !skill.zh.isEmpty { return skill.zh }
+            if let t = translatedText["desc:\(skill.name)"], !t.isEmpty { return t }
+        }
+        return skill.description
+    }
+    func categoryName(_ slug: String) -> String {
+        if prefersChinese {
+            if let zh = manifest?.categories[slug], zh != slug { return zh }
+            if let t = translatedText["cat:\(slug)"], !t.isEmpty { return t }
+        }
+        return slug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+    }
     var recommendedSkills: [Skill] {
         let byName = Dictionary(uniqueKeysWithValues: skills.map { ($0.name, $0) })
         return (manifest?.recommended ?? []).compactMap { byName[$0] }
@@ -118,6 +154,10 @@ final class Store {
         if paired, let data = try? Data(contentsOf: cacheURL("manifest")),
            let decoded = try? JSONDecoder().decode(Manifest.self, from: data) {
             manifest = decoded
+        }
+        if let data = try? Data(contentsOf: cacheURL("details")),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            for (k, v) in decoded where details[k] == nil { details[k] = v }
         }
         if let data = try? Data(contentsOf: cacheURL("skills")),
            let decoded = try? JSONDecoder().decode([Skill].self, from: data), !decoded.isEmpty {
@@ -203,7 +243,10 @@ final class Store {
                 return skill
             }
             if merged != skills { skills = merged }   // 不加动画，避免列表重影
-            try? data.write(to: cacheURL("skills"))
+            // 缓存合并后的数据（含中文简介），旧版缓存上游原文会把 zh 冲掉
+            if let encoded = try? JSONEncoder().encode(merged) {
+                try? encoded.write(to: cacheURL("skills"))
+            }
             return true
         } catch { return false }
     }
@@ -225,15 +268,19 @@ final class Store {
             guard sync.ok else { return .badCode }
             var merged = manifest ?? Manifest(version: 1, updatedAt: "", categories: [:], keywords: [:],
                                               recommended: [], installed: [], pages: [], feed: [])
-            merged.installed = sync.installed
-            merged.feed = sync.feed
+            var seenInstalled = Set<String>()
+            merged.installed = sync.installed.filter {
+                seenInstalled.insert(Self.normalizeName($0.name)).inserted
+            }
+            var seenFeed = Set<String>()
+            merged.feed = sync.feed.filter { seenFeed.insert($0.id).inserted }
             merged.pages = sync.pages
             if let u = sync.updatedAt { merged.updatedAt = u }
             manifest = merged   // 不加动画，避免卡片叠闪
             if let encodedData = try? JSONEncoder().encode(merged) {
                 try? encodedData.write(to: cacheURL("manifest"))
             }
-            let added = Set(sync.installed.map(\.name)).subtracting(oldInstalled)
+            let added = Set(merged.installed.map { Self.normalizeName($0.name) }).subtracting(oldInstalled)
             return added.isEmpty || oldInstalled.isEmpty ? .ok : .added(added.count)
         } catch { return .failed }
     }
@@ -245,7 +292,7 @@ final class Store {
         let previous = pairCode
         pairCode = code
         let result = await refreshAccount()
-        if result == .ok || result == .added(0) {
+        if result == .ok || { if case .added = result { return true }; return false }() {
             onboarded = true
             showToast("已连上你的 Muse")
             return true
@@ -263,6 +310,42 @@ final class Store {
         manifest?.feed = []
         manifest?.pages = []
         showToast("已解除配对")
+    }
+
+    /// 技能完整内容：优先离线包（901 全文），新抓的技能实时从 GitHub 拉全文并缓存，
+    /// 每天同步进来的新技能打开详情也是完整内容，不用等重新打包。
+    func detailText(for skill: Skill) async -> String {
+        if let full = details[skill.name], full.count > 200 { return full }
+        // 先走配对 API 的全文缓存接口，失败再直连 GitHub 原文
+        let encoded = skill.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? skill.name
+        let candidates = [
+            "\(Self.apiBase)/api/skill?name=\(encoded)",
+            "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills/\(skill.name)/SKILL.md",
+        ]
+        for urlString in candidates {
+            guard let url = URL(string: urlString) else { continue }
+            var req = URLRequest(url: url)
+            req.setValue("PluginMarket-iOS", forHTTPHeaderField: "User-Agent")
+            req.timeoutInterval = 15
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200 {
+                var text = String(data: data, encoding: .utf8) ?? ""
+                if urlString.contains("/api/skill"),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let inner = obj["text"] as? String {
+                    text = inner
+                }
+                if text.count > 200 {
+                details[skill.name] = text
+                let cache = details.filter { $0.value.count > 200 }
+                if let encoded = try? JSONEncoder().encode(cache) {
+                    try? encoded.write(to: cacheURL("details"))
+                }
+                    return text
+                }
+            }
+        }
+        return details[skill.name] ?? skill.description
     }
 
     func copyPairPhrase() {

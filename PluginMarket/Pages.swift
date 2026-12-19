@@ -18,8 +18,8 @@ struct RecommendView: View {
                 .padding(.top, 2)
                 ForEach(store.recommendedSkills) { skill in
                     SkillRow(skill: skill,
-                             categoryName: store.manifest?.categories[skill.category] ?? skill.category,
-                             installed: store.installedNames.contains(skill.name),
+                             categoryName: store.categoryName(skill.category),
+                             installed: store.isInstalled(skill),
                              store: store, pal: pal,
                              onGet: { store.copyInstallPhrase(skill) },
                              onTap: { selected = skill })
@@ -28,11 +28,13 @@ struct RecommendView: View {
             }
             .padding(.horizontal, 16)
         }
+        .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refresh(announce: true) }
+        .background(DescriptionTranslator(skills: store.recommendedSkills, store: store))
         .sheet(item: $selected) { skill in
             SkillSheet(skill: skill,
-                       categoryName: store.manifest?.categories[skill.category] ?? skill.category,
-                       installed: store.installedNames.contains(skill.name),
+                       categoryName: store.categoryName(skill.category),
+                       installed: store.isInstalled(skill),
                        store: store, pal: pal)
         }
     }
@@ -40,16 +42,17 @@ struct RecommendView: View {
     private var featured: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("精选").font(.caption.bold()).foregroundStyle(.white.opacity(0.85))
-            Text("901 个技能").font(.system(size: 28, weight: .bold)).foregroundStyle(.white)
+            Text("\(store.skills.count) 个技能").font(.system(size: 28, weight: .bold)).foregroundStyle(.white)
             Text("31 个中文分类 · 中文搜索 · 每天自动更新")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.9))
             Button {
                 goAll()
             } label: {
-                Text("逛全部 901 个技能").font(.subheadline.weight(.bold))
+                Text("逛全部 \(store.skills.count) 个技能").font(.subheadline.weight(.bold))
                     .foregroundStyle(Color(red: 0.1, green: 0.15, blue: 0.6))
                     .padding(.horizontal, 18).padding(.vertical, 10)
                     .background(.white, in: Capsule())
+                    .contentShape(Capsule())
             }
             .buttonStyle(PressStyle())
             .padding(.top, 4)
@@ -74,12 +77,13 @@ struct AllView: View {
     @State private var category = ""
     @State private var page = 0
     @State private var selected: Skill?
+    @FocusState private var searchFocused: Bool
     private let pageSize = 24
 
     private var categoryList: [(String, String, Int)] {
         let counts = Dictionary(grouping: store.skills, by: \.category).mapValues(\.count)
         return counts.map { (key, count) in
-            (key, store.manifest?.categories[key] ?? key, count)
+            (key, store.categoryName(key), count)
         }.sorted { $0.2 > $1.2 }
     }
 
@@ -90,7 +94,7 @@ struct AllView: View {
         if !q.isEmpty {
             let mapped = store.manifest?.keywords[q] ?? ""
             list = list.filter { skill in
-                let hay = "\(skill.name) \(skill.description) \(skill.zh) \(store.manifest?.categories[skill.category] ?? "")".lowercased()
+                let hay = "\(skill.name) \(skill.description) \(skill.zh) \(store.categoryName(skill.category))".lowercased()
                 if hay.contains(q) { return true }
                 if !mapped.isEmpty {
                     return mapped.split(separator: " ").contains { hay.contains($0.lowercased()) }
@@ -112,6 +116,9 @@ struct AllView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(pal.sub)
                 TextField("搜索技能", text: $query)
+                    .focused($searchFocused)
+                    .submitLabel(.search)
+                    .onSubmit { searchFocused = false }
                     .autocorrectionDisabled()
                     .foregroundStyle(pal.text)
                     .onChange(of: query) { page = 0 }
@@ -126,35 +133,25 @@ struct AllView: View {
             .background(pal.getBg, in: Capsule())
             .padding(.horizontal, 16)
 
-            HStack(spacing: 10) {
-                Menu {
-                    Button("全部分类（\(store.skills.count)个）") { category = ""; page = 0 }
+            // 分类横向胶囊按键：选中后还能点别的分类，整块可点
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    categoryChip(title: "全部", count: store.skills.count, slug: "")
                     ForEach(categoryList, id: \.0) { item in
-                        Button("\(item.1)（\(item.2)个）") { category = item.0; page = 0 }
+                        categoryChip(title: item.1, count: item.2, slug: item.0)
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Text(category.isEmpty ? "全部分类（\(store.skills.count)个）"
-                             : "\(store.manifest?.categories[category] ?? category)")
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
-                        Image(systemName: "chevron.down").font(.caption.weight(.bold)).foregroundStyle(pal.sub)
-                    }
-                    .padding(.horizontal, 14).frame(height: 38)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+            HStack {
+                Text(category.isEmpty ? "全部分类" : store.categoryName(category))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
                 Spacer()
                 Text("共 \(filtered.count) 个技能，第 \(min(page, pageCount - 1) + 1)/\(pageCount) 页")
                     .font(.caption).foregroundStyle(pal.sub)
             }
             .padding(.horizontal, 16)
-
-            if !category.isEmpty, let img = store.image("cat-\(category)") {
-                Image(uiImage: img).resizable().scaledToFill()
-                    .frame(height: 96).frame(maxWidth: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .padding(.horizontal, 16)
-            }
 
             if filtered.isEmpty {
                 Spacer()
@@ -168,8 +165,8 @@ struct AllView: View {
                     LazyVStack(spacing: 14) {
                         ForEach(pageItems) { skill in
                             SkillRow(skill: skill,
-                                     categoryName: store.manifest?.categories[skill.category] ?? skill.category,
-                                     installed: store.installedNames.contains(skill.name),
+                                     categoryName: store.categoryName(skill.category),
+                                     installed: store.isInstalled(skill),
                                      store: store, pal: pal,
                                      onGet: { store.copyInstallPhrase(skill) },
                                      onTap: { selected = skill })
@@ -178,26 +175,59 @@ struct AllView: View {
                         Color.clear.frame(height: 96)
                     }
                     .padding(.horizontal, 16)
+                    .id("\(category)-\(page)-\(query)")
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .refreshable { await store.refresh(announce: true) }
             }
+            DescriptionTranslator(skills: pageItems, store: store)
         }
         .sheet(item: $selected) { skill in
             SkillSheet(skill: skill,
-                       categoryName: store.manifest?.categories[skill.category] ?? skill.category,
-                       installed: store.installedNames.contains(skill.name),
+                       categoryName: store.categoryName(skill.category),
+                       installed: store.isInstalled(skill),
                        store: store, pal: pal)
         }
+    }
+
+    private func categoryChip(title: String, count: Int, slug: String) -> some View {
+        let selectedChip = category == slug
+        return Button {
+            searchFocused = false
+            category = slug
+            page = 0
+        } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text("\(count)")
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(selectedChip ? Color.white.opacity(0.25) : pal.getBg,
+                                in: Capsule())
+            }
+            .foregroundStyle(selectedChip ? .white : pal.text)
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(selectedChip ? pal.blue : pal.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(
+                selectedChip ? Color.clear : (pal.dark ? .white.opacity(0.14) : .black.opacity(0.06)),
+                lineWidth: 0.5))
+            .shadow(color: .black.opacity(selectedChip ? 0.12 : 0.04), radius: 5, y: 2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(title)分类，\(count)个技能")
     }
 
     private var pager: some View {
         HStack(spacing: 18) {
             Button("上一页") { page = max(0, page - 1) }
+                .contentShape(Capsule())
                 .disabled(page <= 0)
                 .opacity(page <= 0 ? 0.35 : 1)
             Text("\(min(page, pageCount - 1) + 1) / \(pageCount)").font(.subheadline.bold())
                 .foregroundStyle(pal.text)
             Button("下一页") { page = min(pageCount - 1, page + 1) }
+                .contentShape(Capsule())
                 .disabled(page >= pageCount - 1)
                 .opacity(page >= pageCount - 1 ? 0.35 : 1)
         }
@@ -283,6 +313,7 @@ struct InstalledView: View {
                 }
                 .padding(.horizontal, 16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .refreshable { await store.refresh(announce: true) }
 
             if let item = deleting {
@@ -321,6 +352,7 @@ struct InstalledView: View {
                     .foregroundStyle(.red)
                     .frame(width: 88, height: 44)
                     .background(Color.red.opacity(0.1), in: Capsule())
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(PressStyle())
                 .accessibilityLabel("删除 \(item.title)")
@@ -378,6 +410,7 @@ struct ConnectCard: View {
     @State private var codeText = ""
     @State private var pairing = false
     @State private var confirmUnpair = false
+    @FocusState private var codeFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -389,11 +422,13 @@ struct ConnectCard: View {
                 }
                 Text("已装列表显示你 Muse 账号的技能，装/删自动同步。配对一直保存在 App 里，杀后台重开不用再填。")
                     .font(.subheadline).foregroundStyle(pal.sub)
-                Button("解除配对") { confirmUnpair = true }
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(Color.red.opacity(0.1), in: Capsule())
-                    .buttonStyle(PressStyle())
+                Button { confirmUnpair = true } label: {
+                    Text("解除配对").font(.subheadline.weight(.semibold)).foregroundStyle(.red)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(Color.red.opacity(0.1), in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle())
             } else {
                 Text("这个 App 不锁账号：谁装就连谁自己的 Muse，填入配对码后才显示你账号装了多少个技能。")
                     .font(.subheadline).foregroundStyle(pal.sub)
@@ -406,9 +441,13 @@ struct ConnectCard: View {
                         .font(.subheadline.weight(.bold)).foregroundStyle(pal.blue)
                         .frame(maxWidth: .infinity).frame(height: 46)
                         .background(pal.getBg, in: Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(PressStyle())
                 TextField("填入 8 位配对码", text: $codeText)
+                    .focused($codeFocused)
+                    .submitLabel(.done)
+                    .onSubmit { codeFocused = false }
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.characters)
                     .font(.headline.monospaced())
@@ -416,6 +455,7 @@ struct ConnectCard: View {
                     .padding(.horizontal, 14).frame(height: 50)
                     .background(pal.getBg, in: Capsule())
                 Button(pairing ? "连接中…" : "配对并同步") {
+                    codeFocused = false
                     pairing = true
                     Task {
                         _ = await store.pair(code: codeText)
@@ -425,6 +465,7 @@ struct ConnectCard: View {
                 .font(.headline).foregroundStyle(.white)
                 .frame(maxWidth: .infinity).frame(height: 50)
                 .background(pal.blue, in: Capsule())
+                .contentShape(Capsule())
                 .buttonStyle(PressStyle())
                 .disabled(pairing || codeText.trimmingCharacters(in: .whitespaces).isEmpty)
                 .opacity(codeText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.5 : 1)
@@ -465,6 +506,7 @@ struct OnboardingView: View {
                 .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
                 .frame(maxWidth: .infinity).frame(height: 48)
                 .background(pal.getBg, in: Capsule())
+                .contentShape(Capsule())
                 .buttonStyle(PressStyle())
             }
             .padding(24)

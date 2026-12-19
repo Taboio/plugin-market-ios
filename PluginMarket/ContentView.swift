@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum Tab: String, CaseIterable {
     case recommend = "推荐"
@@ -31,6 +32,7 @@ struct ContentView: View {
     @State private var tab: Tab = .recommend
     @State private var splash = true
     @State private var showOnboarding = false
+    @State private var keyboardVisible = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var pal: Palette { Palette(dark: scheme == .dark) }
@@ -41,17 +43,25 @@ struct ContentView: View {
             glow
             VStack(spacing: 0) {
                 if tab == .recommend { hero } else { pageHeader }
-                ZStack {
-                    page(.recommend) { RecommendView(store: store, pal: pal) { switchTab(.all) } }
-                    page(.all) { AllView(store: store, pal: pal) }
-                    page(.installed) { InstalledView(store: store, pal: pal) }
-                    page(.howto) { HowToView(store: store, pal: pal) }
+                // 单页切换，不叠四页：旧版 ZStack 叠加是重影叠字/空状态重复的来源
+                Group {
+                    switch tab {
+                    case .recommend: RecommendView(store: store, pal: pal) { switchTab(.all) }
+                    case .all: AllView(store: store, pal: pal)
+                    case .installed: InstalledView(store: store, pal: pal)
+                    case .howto: HowToView(store: store, pal: pal)
+                    }
                 }
+                .id(tab)
+                .transaction { $0.animation = nil }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            VStack {
-                Spacer()
-                tabBar
+            if !keyboardVisible {
+                VStack {
+                    Spacer()
+                    tabBar
+                }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
             if !store.toast.isEmpty {
                 VStack {
@@ -62,9 +72,13 @@ struct ContentView: View {
                         .background(Color.black.opacity(0.82), in: Capsule())
                         .overlay(Capsule().strokeBorder(.white.opacity(0.18), lineWidth: 0.5))
                         .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
-                        .padding(.bottom, 104)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, keyboardVisible ? 24 : 104)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .allowsHitTesting(false)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .transition(.opacity)
             }
             if splash { splashView }
         }
@@ -74,6 +88,10 @@ struct ContentView: View {
                 .presentationDragIndicator(.visible)
                 .interactiveDismissDisabled()
         }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .task {
             FrameRateBooster.shared.start()
             store.loadBundled()
@@ -93,17 +111,12 @@ struct ContentView: View {
         tab = t
     }
 
-    @ViewBuilder
-    private func page<Content: View>(_ t: Tab, @ViewBuilder content: () -> Content) -> some View {
-        if tab == t { content() }
-    }
-
     private var pageHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(tab == .all ? "全部技能" : tab == .installed ? "已装技能" : "怎么装")
                 .font(.system(size: 28, weight: .bold)).foregroundStyle(pal.text)
             if tab == .installed, store.paired {
-                Text("\(store.manifest?.installed.count ?? 0) 个")
+                Text("\(store.installedCount) 个")
                     .font(.subheadline).foregroundStyle(pal.sub)
             }
             Spacer()
@@ -158,13 +171,13 @@ struct ContentView: View {
             Text("给 Muse").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.text)
             Text("装点新本事").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.blue)
                 .padding(.top, -6)
-            Text("901 个技能，点「获取」复制话术发给你的 Muse 就行。")
+            Text("\(store.skills.count) 个技能，点「获取」复制话术发给你的 Muse 就行。")
                 .font(.subheadline).foregroundStyle(pal.sub)
             HStack(spacing: 8) {
                 statPill("\(store.skills.count)", "个技能")
                 statPill("\(store.manifest?.categories.count ?? 31)", "个分类")
                 if store.paired {
-                    statPill("\(store.manifest?.installed.count ?? 0)", "已装")
+                    statPill("\(store.installedCount)", "已装")
                 }
             }
             .padding(.top, 4)
@@ -192,7 +205,7 @@ struct ContentView: View {
                     VStack(spacing: 2) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: t.icon).font(.system(size: 20, weight: .regular))
-                            if t == .installed, store.paired, let count = store.manifest?.installed.count, count > 0 {
+                            if t == .installed, store.paired, let count = store.installedCount, count > 0 {
                                 Text("\(count)")
                                     .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
@@ -232,7 +245,7 @@ struct ContentView: View {
                 Image(systemName: "puzzlepiece.extension.fill")
                     .font(.system(size: 64)).foregroundStyle(.white)
                 Text("插件市场").font(.system(size: 34, weight: .bold)).foregroundStyle(.white)
-                Text("901 个技能 · 实时同步").font(.subheadline).foregroundStyle(.white.opacity(0.85))
+                Text("全部技能 · 实时同步").font(.subheadline).foregroundStyle(.white.opacity(0.85))
             }
         }
         .transition(.opacity)
@@ -299,7 +312,7 @@ struct SkillRow: View {
                 Text(skill.name).font(.system(size: 16.5, weight: .semibold))
                     .foregroundStyle(pal.text).lineLimit(1)
                 Text(categoryName).font(.system(size: 13)).foregroundStyle(pal.sub).lineLimit(1)
-                Text(skill.displayDesc).font(.system(size: 13.5)).foregroundStyle(pal.sub).lineLimit(2)
+                Text(store.displayDescription(skill)).font(.system(size: 13.5)).foregroundStyle(pal.sub).lineLimit(2)
             }
             Spacer(minLength: 6)
             VStack(spacing: 3) {
@@ -312,6 +325,7 @@ struct SkillRow: View {
                         .font(.caption.weight(.bold)).foregroundStyle(pal.blue)
                         .frame(width: 72, height: 34)
                         .background(pal.getBg, in: Capsule())
+                        .contentShape(Capsule())
                         .buttonStyle(PressStyle())
                     Text("免费").font(.caption2).foregroundStyle(pal.sub)
                 }
@@ -343,7 +357,7 @@ struct DeleteConfirmView: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.35).ignoresSafeArea()
+            Color.black.opacity(pal.dark ? 0.55 : 0.32).ignoresSafeArea()
                 .onTapGesture { onCancel() }
             VStack(spacing: 14) {
                 Image(systemName: "trash.fill")
@@ -359,18 +373,28 @@ struct DeleteConfirmView: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
                         .frame(maxWidth: .infinity).frame(height: 48)
                         .background(pal.getBg, in: Capsule())
+                        .contentShape(Capsule())
                         .buttonStyle(PressStyle())
                     Button("确认删除") { onConfirm() }
                         .font(.subheadline.weight(.bold)).foregroundStyle(.white)
                         .frame(maxWidth: .infinity).frame(height: 48)
                         .background(Color.red, in: Capsule())
+                        .contentShape(Capsule())
                         .buttonStyle(PressStyle())
                 }
             }
             .padding(22)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
-            .overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(.white.opacity(0.5), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.2), radius: 24, y: 10)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: 28).fill(pal.card)
+                    LinearGradient(colors: [Color.red.opacity(pal.dark ? 0.16 : 0.08), .clear],
+                                   startPoint: .top, endPoint: .center)
+                        .clipShape(RoundedRectangle(cornerRadius: 28))
+                }
+            )
+            .overlay(RoundedRectangle(cornerRadius: 28)
+                .strokeBorder(pal.dark ? .white.opacity(0.14) : .black.opacity(0.06), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
             .padding(.horizontal, 36)
             .transition(.scale(scale: 0.92).combined(with: .opacity))
         }
@@ -403,15 +427,10 @@ struct SkillSheet: View {
                         }
                         Spacer()
                     }
-                    if !skill.zh.isEmpty {
-                        Text(skill.zh).font(.body).foregroundStyle(pal.text)
-                    }
-                    Text(skill.description).font(.subheadline).foregroundStyle(pal.sub)
-                    if let full = store.details[skill.name], !full.isEmpty {
-                        Text("技能原文（离线）").font(.headline).foregroundStyle(pal.text)
-                        Text(full).font(.footnote).foregroundStyle(pal.sub)
-                            .textSelection(.enabled)
-                    }
+                    Text(store.displayDescription(skill))
+                        .font(.body).foregroundStyle(pal.text)
+                    Divider()
+                    SkillDetailContent(skill: skill, store: store, pal: pal)
                     VStack(spacing: 10) {
                         if installed {
                             Button {
@@ -421,6 +440,7 @@ struct SkillSheet: View {
                                     .font(.headline).foregroundStyle(.red)
                                     .frame(maxWidth: .infinity).padding(.vertical, 14)
                                     .background(Color.red.opacity(0.1), in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(PressStyle())
                         } else {
@@ -431,6 +451,7 @@ struct SkillSheet: View {
                                 Text("复制话术发给 Muse").font(.headline).foregroundStyle(.white)
                                     .frame(maxWidth: .infinity).padding(.vertical, 14)
                                     .background(pal.blue, in: Capsule())
+                                    .contentShape(Capsule())
                             }
                             .buttonStyle(PressStyle())
                         }

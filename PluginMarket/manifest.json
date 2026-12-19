@@ -108,12 +108,6 @@
   "automation-builder"
  ],
  "installed": [],
- "pages": [
-  {
-   "id": "welcome",
-   "title": "欢迎来到插件市场",
-   "body": "点技能卡上的「获取」，复制的话发给你的 Muse，他先看内容、用中文讲清，你点头他再装。连上你自己的清单后，已装列表自动更新。"
-  }
- ],
+ "pages": [],
  "feed": []
 }

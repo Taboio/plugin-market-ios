@@ -3,3 +3,5 @@ Payload/
 *.ipa
 PluginMarket.xcodeproj/
 .DS_Store
+PluginMarket/Resources/
+__pycache__/

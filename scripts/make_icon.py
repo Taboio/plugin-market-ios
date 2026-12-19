@@ -2,10 +2,10 @@
 """插件市场图标：蓝紫渐变 + 白色四宫格拼图块，生成全部尺寸。
 
 另外在打包流水线运行时生成真实离线资源到 PluginMarket/Resources/：
-  cat-<category>.jpg   31 个分类配图   1400x933 JPEG q88
-  rec-<name>.jpg       推荐技能配图     1400x933 JPEG q88
-  icon-<name>.jpg      全部技能图标     192x192  JPEG q82
-  details.json         推荐技能 SKILL.md 原文（抓不到用 description 兜底）
+  cat-<category>.jpg   31 个分类配图   1200x800 JPEG q82
+  rec-<name>.jpg       推荐技能配图     1200x800 JPEG q82
+  icon-<name>.jpg      全部技能图标     160x160  JPEG q76
+  details.json         全部 901 技能 SKILL.md 全文（离线完整内容）
 Resources 不进仓库，由 CI 每次打包时现生成（本地实跑后应删掉）。
 只依赖 Pillow + 标准库；配色/纹理由名字哈希做确定性种子，同一技能每次生成一致。
 """
@@ -15,6 +15,8 @@ import hashlib
 import json
 import os
 import random
+import subprocess
+import tempfile
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -251,8 +253,8 @@ def draw_tracked(draw, xy, text, fnt, fill, tracking=6):
 
 
 def cover_image(key, title, subtitle, watermark, title_start=196):
-    """1400x933 配图：渐变光晕 + 纹理 + 大字标题 + 水印字。"""
-    w, h = 1400, 933
+    """1200x800 配图：渐变光晕 + 纹理 + 大字标题 + 水印字。"""
+    w, h = 1200, 800
     rng = rng_for(key)
     c1, c2, glow, accent = palette(rng)
     img = diagonal_gradient(w, h, c1, c2)
@@ -274,18 +276,18 @@ def cover_image(key, title, subtitle, watermark, title_start=196):
     lines = title.split("\n")
     fnt, size = font(title_start), title_start
     for line in lines:
-        fnt, size = fit_font(d, line, 1080, size)
+        fnt, size = fit_font(d, line, 930, size)
     line_h = int(size * 1.18)
     block_h = line_h * len(lines)
     y = (h - block_h) // 2 - 30
     # 点缀色短横线
-    d.rounded_rectangle([112, y - 58, 112 + 92, y - 44], radius=7,
+    d.rounded_rectangle([96, y - 50, 96 + 80, y - 38], radius=7,
                         fill=accent + (255,))
     for line in lines:
-        d.text((114, y + 4), line, font=fnt, fill=(0, 0, 0, 90))   # 阴影
-        d.text((110, y), line, font=fnt, fill=(255, 255, 255, 255))
+        d.text((98, y + 4), line, font=fnt, fill=(0, 0, 0, 90))   # 阴影
+        d.text((94, y), line, font=fnt, fill=(255, 255, 255, 255))
         y += line_h
-    draw_tracked(d, (114, y + 34), subtitle, font(40),
+    draw_tracked(d, (98, y + 30), subtitle, font(34),
                  (255, 255, 255, 205), tracking=5)
     return img.convert("RGB")
 
@@ -318,8 +320,8 @@ def initial_of(name):
 
 
 def icon_image(name):
-    """192x192 技能图标：渐变 + 光晕 + 首字母。"""
-    size = 192
+    """160x160 技能图标：渐变 + 光晕 + 首字母。"""
+    size = 160
     rng = rng_for("icon:" + name)
     c1, c2, glow, accent = palette(rng)
     img = diagonal_gradient(size, size, c1, c2)
@@ -335,7 +337,7 @@ def icon_image(name):
     img = add_grain(img, sigma=18, strength=0.45)
     d = ImageDraw.Draw(img, "RGBA")
     letter = initial_of(name)
-    fnt = font(104)
+    fnt = font(88)
     box = d.textbbox((0, 0), letter, font=fnt)
     x = (size - (box[2] - box[0])) // 2 - box[0]
     y = (size - (box[3] - box[1])) // 2 - box[1] - 6
@@ -382,7 +384,7 @@ def make_resources():
         subtitle = f"{slug.upper()} · {cat_count.get(slug, 0)} 个技能"
         img = cover_image("cat:" + slug, zh, subtitle, zh[:1])
         img.save(os.path.join(RESOURCES, f"cat-{slug}.jpg"),
-                 "JPEG", quality=88, optimize=True)
+                 "JPEG", quality=82, optimize=True)
     print("category covers done", len(categories))
 
     for name in recommended:
@@ -392,36 +394,58 @@ def make_resources():
         img = cover_image("rec:" + name, wrap_title(name), subtitle,
                           initial_of(name), title_start=150)
         img.save(os.path.join(RESOURCES, f"rec-{name}.jpg"),
-                 "JPEG", quality=88, optimize=True)
+                 "JPEG", quality=82, optimize=True)
     print("recommended covers done", len(recommended))
 
     for skill in skills:
         name = skill["name"]
         icon_image(name).save(os.path.join(RESOURCES, f"icon-{name}.jpg"),
-                              "JPEG", quality=82, optimize=True)
+                              "JPEG", quality=76, optimize=True)
     print("skill icons done", len(skills))
 
-    fallbacks = {name: (by_name.get(name, {}).get("description") or name)
-                 for name in recommended}
-    details, fetched = {}, 0
-    pending = list(recommended)
+    # 全部技能全文：优先浅克隆上游仓库一次拿齐，失败再逐个抓 raw
+    details = {}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", "--filter=blob:none",
+                 "--sparse", "https://github.com/aicodedecode/awesome-muse-skills.git",
+                 os.path.join(tmp, "repo")],
+                check=True, timeout=300, capture_output=True)
+            subprocess.run(
+                ["git", "-C", os.path.join(tmp, "repo"),
+                 "sparse-checkout", "set", "skills"],
+                check=True, timeout=300, capture_output=True)
+            for skill in skills:
+                path = os.path.join(tmp, "repo", "skills", skill["name"], "SKILL.md")
+                if os.path.exists(path):
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        text = f.read().strip()
+                    if text:
+                        details[skill["name"]] = text
+        print(f"details cloned {len(details)}/{len(skills)}")
+    except Exception as e:
+        print("details clone failed, fallback fetch:", e)
+    missing = [s["name"] for s in skills if s["name"] not in details]
     for _attempt in range(2):
-        if not pending:
+        if not missing:
             break
         failed = []
-        with ThreadPoolExecutor(max_workers=8) as pool:
+        with ThreadPoolExecutor(max_workers=16) as pool:
             for name, text, ok in pool.map(
-                    lambda n: fetch_detail(n, fallbacks[n]), pending):
-                details[name] = text
-                fetched += ok
-                if not ok:
+                    lambda n: fetch_detail(n, by_name.get(n, {}).get("description") or n),
+                    missing):
+                if ok:
+                    details[name] = text
+                else:
                     failed.append(name)
-        pending = failed
-    details = {name: details[name] for name in recommended}  # 保持推荐顺序
+        missing = failed
+    for skill in skills:
+        details.setdefault(skill["name"], skill.get("description") or skill["name"])
+    details = {s["name"]: details[s["name"]] for s in skills}
     with open(os.path.join(RESOURCES, "details.json"), "w", encoding="utf-8") as f:
-        json.dump(details, f, ensure_ascii=False)
-    print(f"details done {len(details)} (fetched {fetched}, "
-          f"fallback {len(details) - fetched})")
+        json.dump(details, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"details done {len(details)} (missing full text {len(missing)}: {missing[:10]})")
 
     total, counts = 0, {}
     for path in glob.glob(os.path.join(RESOURCES, "*")):

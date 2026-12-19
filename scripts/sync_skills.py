@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """每天抓 awesome-muse-skills 最新 skills.json，更新云端清单。
 
-- data/skills.json：市场数据（保留已有中文简介 zh，新技能 zh 为空）
-- data/manifest.json：分类表补新分类（未翻译的先用英文名）、更新 updatedAt
-已装列表 installed / 动态 feed 不动，那是雷军装新技能时手动更新的。
+- data/skills.json：市场数据（保留已有中文简介 zh；新技能 zh 为空，
+  App 打开时用 iOS 系统翻译按手机语言补译简介并缓存）
+- data/manifest.json：分类表补新分类、更新 updatedAt
+- 新技能完整内容：App 详情走配对 API /api/skill 全文缓存接口实时拉
+  SKILL.md 全文并按系统语言翻译，不用等重新打包；下次打包时
+  make_icon.py 把全部技能全文打进离线包。
+已装列表 installed / 动态 feed 不动，那是各自 Muse 通过配对 API 更新的。
 有变化才写文件，GitHub Actions 据此决定是否提交。
 """
 import json
@@ -48,6 +52,11 @@ def main():
     for s in new_skills:
         categories.setdefault(s["category"], s["category"])
     manifest["categories"] = categories
+    # 同步更新 App 内置兜底快照（已装/动态清空，不带任何人账号）
+    bundled = dict(manifest)
+    bundled["installed"] = []
+    bundled["feed"] = []
+    bundled["pages"] = []
 
     changed = new_skills != old_skills
     if not changed:
@@ -60,6 +69,10 @@ def main():
         json.dump(new_skills, f, ensure_ascii=False, separators=(",", ":"))
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=1)
+    with open(os.path.join(ROOT, "PluginMarket", "skills.json"), "w", encoding="utf-8") as f:
+        json.dump(new_skills, f, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(ROOT, "PluginMarket", "manifest.json"), "w", encoding="utf-8") as f:
+        json.dump(bundled, f, ensure_ascii=False, indent=1)
     old_names = {s["name"] for s in old_skills}
     added = [s["name"] for s in new_skills if s["name"] not in old_names]
     print(f"updated: {len(old_skills)} -> {len(new_skills)} skills, added {len(added)}: {added[:20]}")
