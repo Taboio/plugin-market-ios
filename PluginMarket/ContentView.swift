@@ -208,8 +208,8 @@ struct ContentView: View {
                     VStack(spacing: 2) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: t.icon).font(.system(size: 20, weight: .regular))
-                            if t == .installed, store.paired, let count = store.installedCount, count > 0 {
-                                Text("\(count)")
+                            if t == .installed, store.paired, store.installedCount > 0 {
+                                Text("\(store.installedCount)")
                                     .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(Color.red, in: Capsule())
