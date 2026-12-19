@@ -1,6 +1,4 @@
-# 插件市场 iOS
-
-苹果风插件市场 App：901 个技能、31 个中文分类、中文搜索翻页、已装列表与动态实时同步。
+# Muse插件市场 iOS
 
 ## 数据同步（不用重装 App）
 
@@ -9,7 +7,7 @@ App 打开时拉取本仓库 `data/` 下的清单，下拉刷新、停留时每 
 - `data/manifest.json`：已装列表、动态、公告页、推荐、中文分类与搜索关键词
 - `data/skills.json`：市场 901 技能
 
-雷军装了新技能，只需更新 `data/manifest.json` 的 `installed`（和 `feed`），
+Muse装了新技能，只需更新 `data/manifest.json` 的 `installed`（和 `feed`），
 用户打开 App 就能看到。加公告页往 `pages` 里加一条即可。
 更新 `data/` 不会触发打包（workflow 已 paths-ignore）。
 
