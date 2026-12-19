@@ -127,7 +127,7 @@ final class Store {
             if let zh = manifest?.categories[slug], zh != slug { return zh }
             if let t = translatedText["cat:\(slug)"], !t.isEmpty { return t }
         }
-        return slug.split(separator: "-").map { $0.capitalized }.joined(separator: " ")
+        return slug.split(separator: "-").map { String($0).capitalized }.joined(separator: " ")
     }
     var recommendedSkills: [Skill] {
         let byName = Dictionary(uniqueKeysWithValues: skills.map { ($0.name, $0) })
