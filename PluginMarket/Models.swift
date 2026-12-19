@@ -8,6 +8,17 @@ struct Skill: Codable, Identifiable, Hashable {
     var category: String
     var description: String
     var zh: String
+    enum CodingKeys: String, CodingKey { case name, category, description, zh }
+    init(name: String, category: String, description: String, zh: String) {
+        self.name = name; self.category = category; self.description = description; self.zh = zh
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        zh = try c.decodeIfPresent(String.self, forKey: .zh) ?? ""
+    }
     var id: String { name }
     var githubURL: String { "https://github.com/aicodedecode/awesome-muse-skills/tree/main/skills/\(name)" }
     var displayDesc: String { zh.isEmpty ? description : zh }
@@ -65,7 +76,9 @@ final class Store {
     var toast: String = ""
     var details: [String: String] = [:]
 
-    static let skillsURL = URL(string: "https://raw.githubusercontent.com/Taboio/plugin-market-ios/main/data/skills.json")!
+    /// 市场数据走公共上游仓库，不依赖任何个人仓库，谁装都一样
+    static let skillsURL = URL(string: "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills.json")!
+    /// 配对 API 是公共服务：每人一个配对码，只连自己的 Muse，不带任何人账号数据
     static let apiBase = "https://plugin-market-api.xiaomu-link.workers.dev"
 
     /// 配对码持久保存：杀后台/重开不用重填，用户可在 App 里解除配对
@@ -74,8 +87,6 @@ final class Store {
         set { UserDefaults.standard.set(newValue, forKey: "pairCode") }
     }
     var paired: Bool { !pairCode.isEmpty }
-    // 兼容旧版字段（不再使用）
-    var userManifestURL: String { get { "" } set { _ = newValue } }
     var onboarded: Bool {
         get { UserDefaults.standard.bool(forKey: "onboarded") }
         set { UserDefaults.standard.set(newValue, forKey: "onboarded") }
@@ -185,7 +196,13 @@ final class Store {
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
             let newSkills = try JSONDecoder().decode([Skill].self, from: data)
             guard !newSkills.isEmpty else { return false }
-            if newSkills != skills { skills = newSkills }   // 不加动画，避免列表重影
+            let zhMap = Dictionary(uniqueKeysWithValues: skills.filter { !$0.zh.isEmpty }.map { ($0.name, $0.zh) })
+            let merged = newSkills.map { skill -> Skill in
+                var skill = skill
+                if skill.zh.isEmpty { skill.zh = zhMap[skill.name] ?? "" }
+                return skill
+            }
+            if merged != skills { skills = merged }   // 不加动画，避免列表重影
             try? data.write(to: cacheURL("skills"))
             return true
         } catch { return false }
