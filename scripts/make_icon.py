@@ -2,9 +2,9 @@
 """插件市场图标：蓝紫渐变 + 白色四宫格拼图块，生成全部尺寸。
 
 另外在打包流水线运行时生成真实离线资源到 PluginMarket/Resources/：
-  cat-<category>.jpg   31 个分类配图   1200x800 JPEG q82
-  rec-<name>.jpg       推荐技能配图     1200x800 JPEG q82
-  icon-<name>.jpg      全部技能图标     160x160  JPEG q76
+  cat-<category>.jpg   31 个分类配图   1320x880 JPEG q85
+  rec-<name>.jpg       推荐技能配图     1320x880 JPEG q85
+  icon-<name>.jpg      全部技能图标     192x192  JPEG q80
   details.json         全部 901 技能 SKILL.md 全文（离线完整内容）
 Resources 不进仓库，由 CI 每次打包时现生成（本地实跑后应删掉）。
 只依赖 Pillow + 标准库；配色/纹理由名字哈希做确定性种子，同一技能每次生成一致。
@@ -254,7 +254,7 @@ def draw_tracked(draw, xy, text, fnt, fill, tracking=6):
 
 def cover_image(key, title, subtitle, watermark, title_start=196):
     """1200x800 配图：渐变光晕 + 纹理 + 大字标题 + 水印字。"""
-    w, h = 1200, 800
+    w, h = 1320, 880
     rng = rng_for(key)
     c1, c2, glow, accent = palette(rng)
     img = diagonal_gradient(w, h, c1, c2)
@@ -321,7 +321,7 @@ def initial_of(name):
 
 def icon_image(name):
     """160x160 技能图标：渐变 + 光晕 + 首字母。"""
-    size = 160
+    size = 192
     rng = rng_for("icon:" + name)
     c1, c2, glow, accent = palette(rng)
     img = diagonal_gradient(size, size, c1, c2)
@@ -384,7 +384,7 @@ def make_resources():
         subtitle = f"{slug.upper()} · {cat_count.get(slug, 0)} 个技能"
         img = cover_image("cat:" + slug, zh, subtitle, zh[:1])
         img.save(os.path.join(RESOURCES, f"cat-{slug}.jpg"),
-                 "JPEG", quality=82, optimize=True)
+                 "JPEG", quality=85, optimize=True)
     print("category covers done", len(categories))
 
     for name in recommended:
@@ -394,13 +394,13 @@ def make_resources():
         img = cover_image("rec:" + name, wrap_title(name), subtitle,
                           initial_of(name), title_start=150)
         img.save(os.path.join(RESOURCES, f"rec-{name}.jpg"),
-                 "JPEG", quality=82, optimize=True)
+                 "JPEG", quality=85, optimize=True)
     print("recommended covers done", len(recommended))
 
     for skill in skills:
         name = skill["name"]
         icon_image(name).save(os.path.join(RESOURCES, f"icon-{name}.jpg"),
-                              "JPEG", quality=76, optimize=True)
+                              "JPEG", quality=80, optimize=True)
     print("skill icons done", len(skills))
 
     # 全部技能全文：优先浅克隆上游仓库一次拿齐，失败再逐个抓 raw
