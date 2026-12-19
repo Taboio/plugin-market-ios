@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SwiftUI
 import UIKit
+import ImageIO
 
 struct Skill: Codable, Identifiable, Hashable {
     var name: String
@@ -81,15 +82,14 @@ final class Store {
     /// 配对 API 是公共服务：每人一个配对码，只连自己的 Muse，不带任何人账号数据
     static let apiBase = "https://plugin-market-api.xiaomu-link.workers.dev"
 
-    /// 配对码持久保存：杀后台/重开不用重填，用户可在 App 里解除配对
-    var pairCode: String {
-        get { UserDefaults.standard.string(forKey: "pairCode") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "pairCode") }
+    /// 配对码持久保存：杀后台/重开不用重填，用户可在 App 里解除配对。
+    /// 用存储属性（@Observable 才能通知界面刷新），didSet 落盘。
+    var pairCode: String = UserDefaults.standard.string(forKey: "pairCode") ?? "" {
+        didSet { UserDefaults.standard.set(pairCode, forKey: "pairCode") }
     }
     var paired: Bool { !pairCode.isEmpty }
-    var onboarded: Bool {
-        get { UserDefaults.standard.bool(forKey: "onboarded") }
-        set { UserDefaults.standard.set(newValue, forKey: "onboarded") }
+    var onboarded: Bool = UserDefaults.standard.bool(forKey: "onboarded") {
+        didSet { UserDefaults.standard.set(onboarded, forKey: "onboarded") }
     }
 
     var installedNames: Set<String> { Set(manifest?.installed.map(\.name) ?? []) }
