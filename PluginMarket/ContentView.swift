@@ -139,7 +139,9 @@ struct ContentView: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.white.opacity(0.65), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.14), radius: 20, y: 8)
-        .padding(.horizontal, 22).padding(.bottom, 10)
+        .padding(.horizontal, 22).padding(.bottom, 2)
+        // 下移贴近屏幕底部：安全区约 34 + 2 - 14 ≈ 离底 22pt，留 Home 条间隙不贴死
+        .offset(y: 14)
     }
 
     private var splashView: some View {
