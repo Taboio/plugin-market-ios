@@ -28,6 +28,9 @@ targets:
       - path: PluginMarket
         excludes:
           - Info.plist
+    dependencies:
+      - sdk: Translation.framework
+        weak: true
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

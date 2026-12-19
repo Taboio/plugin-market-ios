@@ -44,14 +44,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 if tab == .recommend { hero } else { pageHeader }
                 // 单页切换，不叠四页：旧版 ZStack 叠加是重影叠字/空状态重复的来源
-                Group {
-                    switch tab {
-                    case .recommend: RecommendView(store: store, pal: pal) { switchTab(.all) }
-                    case .all: AllView(store: store, pal: pal)
-                    case .installed: InstalledView(store: store, pal: pal)
-                    case .howto: HowToView(store: store, pal: pal)
-                    }
-                }
+                currentPage
                 .id(tab)
                 .transaction { $0.animation = nil }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -103,6 +96,16 @@ struct ContentView: View {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 await store.refresh()
             }
+        }
+    }
+
+    @ViewBuilder
+    private var currentPage: some View {
+        switch tab {
+        case .recommend: RecommendView(store: store, pal: pal) { switchTab(.all) }
+        case .all: AllView(store: store, pal: pal)
+        case .installed: InstalledView(store: store, pal: pal)
+        case .howto: HowToView(store: store, pal: pal)
         }
     }
 

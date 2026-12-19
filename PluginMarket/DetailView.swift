@@ -242,7 +242,7 @@ struct DetailTranslator: View {
 
     var body: some View {
         Color.clear
-            .translationTask(configuration) { @MainActor session in
+            .translationTask(configuration) { session in
                 guard configuration != nil else { return }
                 let targets = blocks.filter(\.translatable)
                 var result: [String: String] = [:]
@@ -263,7 +263,8 @@ struct DetailTranslator: View {
                 } catch {
                     // 翻译失败保留原文，onDone 空结果提示
                 }
-                onDone(result)
+                let finalResult = result
+                await MainActor.run { onDone(finalResult) }
             }
             .onAppear {
                 guard !started else { return }
@@ -280,12 +281,15 @@ struct DescriptionTranslator: View {
     var skills: [Skill]
     var store: Store
 
+    private var missing: [Skill] {
+        skills.filter {
+            $0.zh.isEmpty && store.translatedText["desc:\($0.name)"] == nil
+        }
+    }
+
     var body: some View {
-        if #available(iOS 18.0, *), store.prefersChinese {
-            let missing = skills.filter {
-                $0.zh.isEmpty && store.translatedText["desc:\($0.name)"] == nil
-            }
-            if !missing.isEmpty {
+        Group {
+            if #available(iOS 18.0, *), store.prefersChinese, !missing.isEmpty {
                 DetailTranslator(
                     blocks: missing.map {
                         DetailBlock(id: "desc:\($0.name)", kind: .paragraph,

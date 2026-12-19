@@ -292,7 +292,9 @@ final class Store {
         let previous = pairCode
         pairCode = code
         let result = await refreshAccount()
-        if result == .ok || { if case .added = result { return true }; return false }() {
+        var pairOK = result == .ok
+        if case .added = result { pairOK = true }
+        if pairOK {
             onboarded = true
             showToast("已连上你的 Muse")
             return true
