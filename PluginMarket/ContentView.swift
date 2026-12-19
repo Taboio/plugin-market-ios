@@ -40,7 +40,7 @@ struct ContentView: View {
             pal.bg.ignoresSafeArea()
             glow
             VStack(spacing: 0) {
-                hero
+                if tab == .recommend { hero } else { pageHeader }
                 ZStack {
                     page(.recommend) { RecommendView(store: store, pal: pal) { switchTab(.all) } }
                     page(.all) { AllView(store: store, pal: pal) }
@@ -89,24 +89,38 @@ struct ContentView: View {
     }
 
     private func switchTab(_ t: Tab) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.85)) { tab = t }
+        // 切页不做位移动画：旧版 ZStack 四页叠加 + offset 过渡造成重影叠闪
+        tab = t
     }
 
     @ViewBuilder
     private func page<Content: View>(_ t: Tab, @ViewBuilder content: () -> Content) -> some View {
-        if tab == t {
-            content().transition(.opacity.combined(with: .offset(y: 8)))
+        if tab == t { content() }
+    }
+
+    private var pageHeader: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(tab == .all ? "全部技能" : tab == .installed ? "已装技能" : "怎么装")
+                .font(.system(size: 28, weight: .bold)).foregroundStyle(pal.text)
+            if tab == .installed, store.paired {
+                Text("\(store.manifest?.installed.count ?? 0) 个")
+                    .font(.subheadline).foregroundStyle(pal.sub)
+            }
+            Spacer()
+            Circle().fill(store.syncing ? Color.orange : Color.green).frame(width: 7, height: 7)
+            Text(store.syncing ? "同步中…" : (store.lastSync.isEmpty ? "实时同步" : "已同步 \(store.lastSync)"))
+                .font(.caption).foregroundStyle(pal.sub)
         }
+        .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 10)
     }
 
     private var glow: some View {
+        // 径向渐变光晕代替大半径 blur（blur 每帧重算，是滚动卡顿来源）
         ZStack {
-            Circle().fill(Color(red: 0.35, green: 0.55, blue: 1).opacity(pal.dark ? 0.16 : 0.20))
-                .frame(width: 340, height: 340).blur(radius: 70).offset(x: -140, y: -320)
-            Circle().fill(Color(red: 0.65, green: 0.4, blue: 1).opacity(pal.dark ? 0.13 : 0.16))
-                .frame(width: 300, height: 300).blur(radius: 70).offset(x: 160, y: -180)
-            Circle().fill(Color(red: 0, green: 0.75, blue: 0.85).opacity(pal.dark ? 0.10 : 0.13))
-                .frame(width: 280, height: 280).blur(radius: 70).offset(x: 120, y: 330)
+            RadialGradient(colors: [Color(red: 0.35, green: 0.55, blue: 1).opacity(pal.dark ? 0.20 : 0.22), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [Color(red: 0.65, green: 0.4, blue: 1).opacity(pal.dark ? 0.16 : 0.18), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 380)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -149,7 +163,9 @@ struct ContentView: View {
             HStack(spacing: 8) {
                 statPill("\(store.skills.count)", "个技能")
                 statPill("\(store.manifest?.categories.count ?? 31)", "个分类")
-                statPill("\(store.manifest?.installed.count ?? 0)", "已装")
+                if store.paired {
+                    statPill("\(store.manifest?.installed.count ?? 0)", "已装")
+                }
             }
             .padding(.top, 4)
         }
@@ -176,7 +192,7 @@ struct ContentView: View {
                     VStack(spacing: 2) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: t.icon).font(.system(size: 20, weight: .regular))
-                            if t == .installed, let count = store.manifest?.installed.count, count > 0 {
+                            if t == .installed, store.paired, let count = store.manifest?.installed.count, count > 0 {
                                 Text("\(count)")
                                     .font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
@@ -303,7 +319,7 @@ struct SkillRow: View {
         }
         .padding(14)
         .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
-        .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+        .shadow(color: .black.opacity(pal.dark ? 0.25 : 0.04), radius: 5, y: 1)
         .contentShape(RoundedRectangle(cornerRadius: 24))
         .onTapGesture { onTap() }
     }

@@ -16,16 +16,13 @@ struct RecommendView: View {
                     Text("\(store.recommendedSkills.count) 个").font(.caption).foregroundStyle(pal.sub)
                 }
                 .padding(.top, 2)
-                ForEach(Array(store.recommendedSkills.enumerated()), id: \.element.id) { i, skill in
+                ForEach(store.recommendedSkills) { skill in
                     SkillRow(skill: skill,
                              categoryName: store.manifest?.categories[skill.category] ?? skill.category,
                              installed: store.installedNames.contains(skill.name),
                              store: store, pal: pal,
                              onGet: { store.copyInstallPhrase(skill) },
                              onTap: { selected = skill })
-                        .transition(.opacity.combined(with: .offset(y: 12)))
-                        .animation(.spring(response: 0.5, dampingFraction: 0.85).delay(Double(min(i, 10)) * 0.04),
-                                   value: store.recommendedSkills.count)
                 }
                 Color.clear.frame(height: 96)
             }
@@ -195,12 +192,12 @@ struct AllView: View {
 
     private var pager: some View {
         HStack(spacing: 18) {
-            Button("上一页") { withAnimation { page = max(0, page - 1) } }
+            Button("上一页") { page = max(0, page - 1) }
                 .disabled(page <= 0)
                 .opacity(page <= 0 ? 0.35 : 1)
             Text("\(min(page, pageCount - 1) + 1) / \(pageCount)").font(.subheadline.bold())
                 .foregroundStyle(pal.text)
-            Button("下一页") { withAnimation { page = min(pageCount - 1, page + 1) } }
+            Button("下一页") { page = min(pageCount - 1, page + 1) }
                 .disabled(page >= pageCount - 1)
                 .opacity(page >= pageCount - 1 ? 0.35 : 1)
         }
@@ -221,16 +218,16 @@ struct InstalledView: View {
         ZStack {
             ScrollView {
                 LazyVStack(spacing: 14) {
-                    HStack(spacing: 6) {
-                        Circle().fill(Color.green).frame(width: 8, height: 8)
-                        Text(store.userManifestURL.isEmpty
-                             ? "演示数据 · 在「怎么装」里连上你自己的 Muse"
-                             : "实时同步中 · 你的 Muse 装了新技能，这里自动更新")
-                            .font(.caption).foregroundStyle(pal.sub)
-                        Spacer()
+                    if store.paired {
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.green).frame(width: 8, height: 8)
+                            Text("已连上你的 Muse · 装了新技能这里自动更新")
+                                .font(.caption).foregroundStyle(pal.sub)
+                            Spacer()
+                        }
                     }
                     // 公告（原动态页并入已装顶部）
-                    ForEach(store.manifest?.pages ?? []) { page in
+                    ForEach(store.paired ? (store.manifest?.pages ?? []) : []) { page in
                         VStack(alignment: .leading, spacing: 6) {
                             Label(page.title, systemImage: "megaphone")
                                 .font(.headline).foregroundStyle(pal.blue)
@@ -241,13 +238,17 @@ struct InstalledView: View {
                         .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
                         .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
                     }
-                    if let installed = store.manifest?.installed, !installed.isEmpty {
-                        ForEach(installed) { item in
-                            installedRow(item)
-                                .transition(.asymmetric(
-                                    insertion: .move(edge: .top).combined(with: .opacity),
-                                    removal: .opacity))
+                    if store.paired, let installed = store.manifest?.installed, !installed.isEmpty {
+                        ForEach(installed) { item in installedRow(item) }
+                    } else if !store.paired {
+                        VStack(spacing: 12) {
+                            Image(systemName: "link").font(.largeTitle).foregroundStyle(pal.sub)
+                            Text("还没连上你的 Muse").font(.headline).foregroundStyle(pal.text)
+                            Text("填入配对码后，这里才显示你 Muse 账号装了多少个技能。\n去「怎么装」页连上，配对码找你的 Muse 要。")
+                                .font(.subheadline).foregroundStyle(pal.sub)
+                                .multilineTextAlignment(.center)
                         }
+                        .padding(.top, 60)
                     } else {
                         VStack(spacing: 10) {
                             Image(systemName: "tray").font(.largeTitle).foregroundStyle(pal.sub)
@@ -258,7 +259,7 @@ struct InstalledView: View {
                         }
                         .padding(.top, 60)
                     }
-                    if let feed = store.manifest?.feed, !feed.isEmpty {
+                    if store.paired, let feed = store.manifest?.feed, !feed.isEmpty {
                         Text("安装记录").font(.title3.bold()).foregroundStyle(pal.text)
                             .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
                         ForEach(feed) { item in
@@ -281,8 +282,6 @@ struct InstalledView: View {
                     Color.clear.frame(height: 96)
                 }
                 .padding(.horizontal, 16)
-                .animation(.spring(response: 0.55, dampingFraction: 0.85),
-                           value: store.manifest?.installed.count ?? 0)
             }
             .refreshable { await store.refresh(announce: true) }
 
@@ -336,8 +335,6 @@ struct InstalledView: View {
 struct HowToView: View {
     var store: Store
     var pal: Palette
-    @State private var urlText = ""
-
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -346,50 +343,7 @@ struct HowToView: View {
                 step(3, "发给你的 Muse", "把话术粘贴发给你的 Muse，他先看内容、用中文讲清，你点头他再装。")
                 step(4, "已装自动更新", "装好后「已装」列表自动同步，不用重装 App。不要的技能在已装里点删除，复制话术发给 Muse。")
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("连上你自己的 Muse").font(.headline).foregroundStyle(pal.text)
-                    Text("这个 App 不锁账号：谁装就连谁自己的 Muse。把你 Muse 给的清单地址粘贴进来，已装列表就显示你自己账号装的技能。")
-                        .font(.subheadline).foregroundStyle(pal.sub)
-                    TextField("清单地址（https://…/manifest.json）", text: $urlText)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .font(.footnote)
-                        .padding(.horizontal, 14).frame(height: 46)
-                        .background(pal.getBg, in: Capsule())
-                    HStack(spacing: 10) {
-                        Button("保存并同步") {
-                            store.userManifestURL = urlText.trimmingCharacters(in: .whitespaces)
-                            store.onboarded = true
-                            Task { await store.refresh(announce: true) }
-                        }
-                        .font(.subheadline.weight(.bold)).foregroundStyle(.white)
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(pal.blue, in: Capsule())
-                        .buttonStyle(PressStyle())
-                        Button("用示例看看") {
-                            urlText = Store.exampleManifestURL
-                            store.userManifestURL = Store.exampleManifestURL
-                            store.onboarded = true
-                            Task { await store.refresh(announce: true) }
-                        }
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(pal.getBg, in: Capsule())
-                        .buttonStyle(PressStyle())
-                    }
-                    if !store.userManifestURL.isEmpty {
-                        Button("断开，回到演示数据") {
-                            store.userManifestURL = ""
-                            urlText = ""
-                            store.loadBundled()
-                            store.showToast("已回到演示数据")
-                        }
-                        .font(.caption.weight(.semibold)).foregroundStyle(.red)
-                    }
-                }
-                .padding(16)
-                .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
-                .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+                ConnectCard(store: store, pal: pal)
 
                 Text("市场数据每天自动从 GitHub 抓最新，App 打开就是新的。")
                     .font(.caption).foregroundStyle(pal.sub)
@@ -397,7 +351,6 @@ struct HowToView: View {
             }
             .padding(.horizontal, 16)
         }
-        .onAppear { urlText = store.userManifestURL }
         .refreshable { await store.refresh(announce: true) }
     }
 
@@ -418,48 +371,94 @@ struct HowToView: View {
     }
 }
 
+/// 连接卡：配对码说明、生成话术复制、填码配对、解除配对
+struct ConnectCard: View {
+    var store: Store
+    var pal: Palette
+    @State private var codeText = ""
+    @State private var pairing = false
+    @State private var confirmUnpair = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("连上你自己的 Muse").font(.headline).foregroundStyle(pal.text)
+            if store.paired {
+                HStack(spacing: 8) {
+                    Circle().fill(Color.green).frame(width: 8, height: 8)
+                    Text("已配对 · 配对码 \(store.pairCode)").font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
+                }
+                Text("已装列表显示你 Muse 账号的技能，装/删自动同步。配对一直保存在 App 里，杀后台重开不用再填。")
+                    .font(.subheadline).foregroundStyle(pal.sub)
+                Button("解除配对") { confirmUnpair = true }
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity).frame(height: 46)
+                    .background(Color.red.opacity(0.1), in: Capsule())
+                    .buttonStyle(PressStyle())
+            } else {
+                Text("这个 App 不锁账号：谁装就连谁自己的 Muse，填入配对码后才显示你账号装了多少个技能。")
+                    .font(.subheadline).foregroundStyle(pal.sub)
+                Text("配对码怎么来：点下面按钮复制话术，粘贴发给你的 Muse，他会生成一个 8 位配对码给你，填进来就行。")
+                    .font(.subheadline).foregroundStyle(pal.sub)
+                Button {
+                    store.copyPairPhrase()
+                } label: {
+                    Label("复制话术，找 Muse 要配对码", systemImage: "doc.on.doc")
+                        .font(.subheadline.weight(.bold)).foregroundStyle(pal.blue)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(pal.getBg, in: Capsule())
+                }
+                .buttonStyle(PressStyle())
+                TextField("填入 8 位配对码", text: $codeText)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.characters)
+                    .font(.headline.monospaced())
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).frame(height: 50)
+                    .background(pal.getBg, in: Capsule())
+                Button(pairing ? "连接中…" : "配对并同步") {
+                    pairing = true
+                    Task {
+                        _ = await store.pair(code: codeText)
+                        pairing = false
+                    }
+                }
+                .font(.headline).foregroundStyle(.white)
+                .frame(maxWidth: .infinity).frame(height: 50)
+                .background(pal.blue, in: Capsule())
+                .buttonStyle(PressStyle())
+                .disabled(pairing || codeText.trimmingCharacters(in: .whitespaces).isEmpty)
+                .opacity(codeText.trimmingCharacters(in: .whitespaces).isEmpty ? 0.5 : 1)
+                Text("配对后一直保存在 App 里，不用每次重填；想断开随时在这一页解除配对。")
+                    .font(.caption).foregroundStyle(pal.sub)
+            }
+        }
+        .padding(16)
+        .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
+        .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+        .confirmationDialog("解除配对？", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            Button("解除配对", role: .destructive) { store.unpair() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("解除后已装列表不再显示，重新填配对码可再连上。")
+        }
+    }
+}
+
 struct OnboardingView: View {
     var store: Store
     var pal: Palette
     @Environment(\.dismiss) private var dismiss
-    @State private var urlText = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "puzzlepiece.extension.fill")
-                .font(.system(size: 44)).foregroundStyle(pal.blue)
-            Text("连上你自己的 Muse").font(.title2.bold()).foregroundStyle(pal.text)
-            Text("这个 App 不锁账号：谁装就连谁自己的 Muse，已装列表显示各自账号装的技能。把你的 Muse 给的清单地址粘贴进来，或者先用示例/演示逛逛。")
-                .font(.subheadline).foregroundStyle(pal.sub)
-            TextField("清单地址（https://…/manifest.json）", text: $urlText)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .font(.footnote)
-                .padding(.horizontal, 14).frame(height: 48)
-                .background(pal.getBg, in: Capsule())
-            Button("保存并同步") {
-                store.userManifestURL = urlText.trimmingCharacters(in: .whitespaces)
-                store.onboarded = true
-                dismiss()
-                Task { await store.refresh(announce: true) }
-            }
-            .font(.headline).foregroundStyle(.white)
-            .frame(maxWidth: .infinity).frame(height: 50)
-            .background(pal.blue, in: Capsule())
-            .buttonStyle(PressStyle())
-            HStack(spacing: 10) {
-                Button("用示例看看") {
-                    store.userManifestURL = Store.exampleManifestURL
-                    store.onboarded = true
-                    dismiss()
-                    Task { await store.refresh(announce: true) }
-                }
-                .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
-                .frame(maxWidth: .infinity).frame(height: 48)
-                .background(pal.getBg, in: Capsule())
-                .buttonStyle(PressStyle())
-                Button("先逛演示") {
-                    store.userManifestURL = ""
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Image(systemName: "puzzlepiece.extension.fill")
+                    .font(.system(size: 44)).foregroundStyle(pal.blue)
+                Text("连上你自己的 Muse").font(.title2.bold()).foregroundStyle(pal.text)
+                Text("谁装就连谁自己的 Muse。填入配对码后，已装页才显示你账号装了多少个技能；不填也能先逛市场。")
+                    .font(.subheadline).foregroundStyle(pal.sub)
+                ConnectCard(store: store, pal: pal)
+                Button("先逛逛，稍后再连") {
                     store.onboarded = true
                     dismiss()
                 }
@@ -468,9 +467,9 @@ struct OnboardingView: View {
                 .background(pal.getBg, in: Capsule())
                 .buttonStyle(PressStyle())
             }
-            Spacer()
+            .padding(24)
         }
-        .padding(24)
         .background(pal.bg)
+        .onChange(of: store.paired) { _, paired in if paired { dismiss() } }
     }
 }

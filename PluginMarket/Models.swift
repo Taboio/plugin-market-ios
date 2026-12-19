@@ -33,6 +33,15 @@ struct PageItem: Codable, Identifiable, Hashable {
     var body: String
 }
 
+struct SyncResponse: Codable {
+    var ok: Bool
+    var version: Int?
+    var updatedAt: String?
+    var installed: [InstalledSkill]
+    var feed: [FeedItem]
+    var pages: [PageItem]
+}
+
 struct Manifest: Codable {
     var version: Int
     var updatedAt: String
@@ -44,8 +53,8 @@ struct Manifest: Codable {
     var feed: [FeedItem]
 }
 
-/// 不锁账号：市场数据是公共的；已装/动态来自用户自己 Muse 维护的清单地址，
-/// 谁装 App 就填谁自己的地址，显示各自账号的已装技能。没填就是演示数据（空已装）。
+/// 不锁账号：市场数据公共；已装/动态来自配对码对应的 Muse 账号。
+/// 未配对时不显示任何已装数量/列表，填码验证成功后才显示。
 @Observable
 @MainActor
 final class Store {
@@ -57,13 +66,16 @@ final class Store {
     var details: [String: String] = [:]
 
     static let skillsURL = URL(string: "https://raw.githubusercontent.com/Taboio/plugin-market-ios/main/data/skills.json")!
-    /// 公共市场清单（分类/推荐/关键词），不含任何人账号的已装信息由本地兜底提供分类表
-    static let exampleManifestURL = "https://raw.githubusercontent.com/Taboio/plugin-market-ios/main/data/manifest.json"
+    static let apiBase = "https://plugin-market-api.xiaomu-link.workers.dev"
 
-    var userManifestURL: String {
-        get { UserDefaults.standard.string(forKey: "userManifestURL") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "userManifestURL") }
+    /// 配对码持久保存：杀后台/重开不用重填，用户可在 App 里解除配对
+    var pairCode: String {
+        get { UserDefaults.standard.string(forKey: "pairCode") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "pairCode") }
     }
+    var paired: Bool { !pairCode.isEmpty }
+    // 兼容旧版字段（不再使用）
+    var userManifestURL: String { get { "" } set { _ = newValue } }
     var onboarded: Bool {
         get { UserDefaults.standard.bool(forKey: "onboarded") }
         set { UserDefaults.standard.set(newValue, forKey: "onboarded") }
@@ -91,8 +103,8 @@ final class Store {
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             details = decoded
         }
-        // 本地缓存覆盖（上次同步到的最新版）；换了清单地址时缓存按地址隔离
-        if let data = try? Data(contentsOf: cacheURL("manifest")),
+        // 已配对才恢复该账号的已装缓存；未配对保持空已装，不预显
+        if paired, let data = try? Data(contentsOf: cacheURL("manifest")),
            let decoded = try? JSONDecoder().decode(Manifest.self, from: data) {
             manifest = decoded
         }
@@ -102,84 +114,163 @@ final class Store {
         }
     }
 
-    /// 打包时生成的离线资源（配图/图标/全文），在 Bundle 里递归找
+    /// 资源索引只建一次。旧版每次找图都递归枚举整个 Bundle（900+ 文件），是卡顿主因之一。
+    private lazy var resourceIndex: [String: URL] = {
+        var index: [String: URL] = [:]
+        if let root = Bundle.main.resourceURL,
+           let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
+            for case let f as URL in en { index[f.lastPathComponent] = f }
+        }
+        return index
+    }()
     func resourceURL(_ name: String, _ ext: String) -> URL? {
-        if let u = Bundle.main.url(forResource: name, withExtension: ext) { return u }
-        if let u = Bundle.main.url(forResource: name, withExtension: ext, subdirectory: "Resources") { return u }
-        guard let root = Bundle.main.resourceURL,
-              let en = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return nil }
-        for case let f as URL in en where f.lastPathComponent == "\(name).\(ext)" { return f }
-        return nil
+        resourceIndex["\(name).\(ext)"] ?? Bundle.main.url(forResource: name, withExtension: ext)
     }
 
-    private var imageCache: [String: UIImage] = [:]
+    private let imageCache = NSCache<NSString, UIImage>()
     func image(_ name: String) -> UIImage? {
-        if let hit = imageCache[name] { return hit }
-        guard let url = resourceURL(name, "jpg"), let img = UIImage(contentsOfFile: url.path) else { return nil }
-        if imageCache.count > 120 { imageCache.removeAll() }
-        imageCache[name] = img
+        if let hit = imageCache.object(forKey: name as NSString) { return hit }
+        guard let url = resourceURL(name, "jpg") else { return nil }
+        // 降采样解码：图标按 174px、横幅按 900px，避免全尺寸大图进内存拖慢滚动
+        let maxPx: CGFloat = name.hasPrefix("icon-") ? 174 : 900
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: maxPx,
+                                     kCGImageSourceCreateThumbnailWithTransform: true]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let img = UIImage(cgImage: cg)
+        imageCache.setObject(img, forKey: name as NSString)
         return img
     }
 
     private func cacheURL(_ name: String) -> URL {
-        let stable = userManifestURL.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        let stable = pairCode.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
         let key = name == "manifest" ? "manifest-\(abs(stable))" : name
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(key)-cache.json")
     }
 
+    /// 市场与账号分开同步、互不拖累：旧版串行先拉 GitHub 市场数据，
+    /// 一失败就整段抛错报「同步失败」，账号数据根本没机会拉。
     func refresh(announce: Bool = false) async {
         if syncing { return }
         syncing = true
         defer { syncing = false }
-        let oldInstalled = installedNames
-        do {
-            // 市场技能数据（公共，每天从 GitHub 抓最新）
-            var req2 = URLRequest(url: Self.skillsURL)
-            req2.cachePolicy = .reloadIgnoringLocalCacheData
-            req2.timeoutInterval = 20
-            let (sData, _) = try await URLSession.shared.data(for: req2)
-            let newSkills = try JSONDecoder().decode([Skill].self, from: sData)
-            if !newSkills.isEmpty {
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) { skills = newSkills }
-                try? sData.write(to: cacheURL("skills"))
-            }
-            // 用户自己的清单（已装/动态）；没填地址就保持演示数据
-            if let url = URL(string: userManifestURL), url.scheme?.hasPrefix("http") == true {
-                var req = URLRequest(url: url)
-                req.cachePolicy = .reloadIgnoringLocalCacheData
-                req.timeoutInterval = 15
-                let (mData, _) = try await URLSession.shared.data(for: req)
-                let remote = try JSONDecoder().decode(Manifest.self, from: mData)
-                // 分类/关键词/推荐以公共兜底为准补齐，避免用户清单没写全
-                var merged = remote
-                if merged.categories.isEmpty { merged.categories = manifest?.categories ?? [:] }
-                if merged.keywords.isEmpty { merged.keywords = manifest?.keywords ?? [:] }
-                if merged.recommended.isEmpty { merged.recommended = manifest?.recommended ?? [] }
-                let added = Set(merged.installed.map(\.name)).subtracting(oldInstalled)
-                withAnimation(.spring(response: 0.55, dampingFraction: 0.85)) { manifest = merged }
-                try? mData.write(to: cacheURL("manifest"))
-                if !added.isEmpty && !oldInstalled.isEmpty {
-                    showToast("已同步：新装了 \(added.count) 个技能")
-                } else if announce {
-                    showToast("已是最新")
-                }
-            } else if announce {
-                showToast("市场已更新")
-            }
-            let fmt = DateFormatter()
-            fmt.dateFormat = "HH:mm"
-            lastSync = fmt.string(from: Date())
-        } catch {
-            if announce { showToast("同步失败，先看本地数据") }
+        async let marketOK = refreshMarket()
+        async let accountResult = refreshAccount()
+        let (mOK, aResult) = await (marketOK, accountResult)
+        let fmt = DateFormatter(); fmt.dateFormat = "HH:mm"
+        if mOK || aResult == .ok { lastSync = fmt.string(from: Date()) }
+        guard announce else {
+            if case .added(let n) = aResult, n > 0 { showToast("已同步：新装了 \(n) 个技能") }
+            return
+        }
+        switch aResult {
+        case .added(let n) where n > 0: showToast("已同步：新装了 \(n) 个技能")
+        case .ok: showToast("已是最新")
+        case .badCode: showToast("配对码不对，检查一下再填")
+        case .failed: showToast(mOK ? "市场已更新，账号同步失败" : "同步失败，先看本地数据")
+        case .unpaired: showToast(mOK ? "市场已更新" : "同步失败，先看本地数据")
         }
     }
 
+    private enum AccountResult: Equatable { case unpaired, ok, added(Int), badCode, failed }
+
+    private func refreshMarket() async -> Bool {
+        do {
+            var req = URLRequest(url: Self.skillsURL)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.timeoutInterval = 12
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
+            let newSkills = try JSONDecoder().decode([Skill].self, from: data)
+            guard !newSkills.isEmpty else { return false }
+            if newSkills != skills { skills = newSkills }   // 不加动画，避免列表重影
+            try? data.write(to: cacheURL("skills"))
+            return true
+        } catch { return false }
+    }
+
+    private func refreshAccount() async -> AccountResult {
+        guard paired else { return .unpaired }
+        let oldInstalled = installedNames
+        do {
+            let encoded = pairCode.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? pairCode
+            guard let url = URL(string: "\(Self.apiBase)/api/sync?code=\(encoded)") else { return .failed }
+            var req = URLRequest(url: url)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.timeoutInterval = 12
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 400 || status == 404 { return .badCode }
+            guard status == 200 else { return .failed }
+            let sync = try JSONDecoder().decode(SyncResponse.self, from: data)
+            guard sync.ok else { return .badCode }
+            var merged = manifest ?? Manifest(version: 1, updatedAt: "", categories: [:], keywords: [:],
+                                              recommended: [], installed: [], pages: [], feed: [])
+            merged.installed = sync.installed
+            merged.feed = sync.feed
+            merged.pages = sync.pages
+            if let u = sync.updatedAt { merged.updatedAt = u }
+            manifest = merged   // 不加动画，避免卡片叠闪
+            if let encodedData = try? JSONEncoder().encode(merged) {
+                try? encodedData.write(to: cacheURL("manifest"))
+            }
+            let added = Set(sync.installed.map(\.name)).subtracting(oldInstalled)
+            return added.isEmpty || oldInstalled.isEmpty ? .ok : .added(added.count)
+        } catch { return .failed }
+    }
+
+    /// 填配对码：先验证，成功才保存（持久化，杀后台不用重填）
+    func pair(code raw: String) async -> Bool {
+        let code = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard code.count >= 6 else { showToast("配对码不对，检查一下再填"); return false }
+        let previous = pairCode
+        pairCode = code
+        let result = await refreshAccount()
+        if result == .ok || result == .added(0) {
+            onboarded = true
+            showToast("已连上你的 Muse")
+            return true
+        }
+        pairCode = previous
+        showToast(result == .badCode ? "配对码不对，检查一下再填" : "连不上，检查网络再试")
+        return false
+    }
+
+    /// 解除配对：清码、清已装缓存，回到未配对（不显示已装）
+    func unpair() {
+        try? FileManager.default.removeItem(at: cacheURL("manifest"))
+        pairCode = ""
+        manifest?.installed = []
+        manifest?.feed = []
+        manifest?.pages = []
+        showToast("已解除配对")
+    }
+
+    func copyPairPhrase() {
+        let phrase = "帮我生成插件市场配对码：调用 POST \(Self.apiBase)/api/pair 创建配对，把我的已装技能和安装记录同步上去（PUT /api/sync 带写入令牌），然后把 8 位配对码发给我。以后我装/删技能时也同步更新这个接口。"
+        UIPasteboard.general.string = phrase
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showToast("已复制，粘贴发给你的 Muse")
+    }
+
+    private var toastToken = 0
+    private var lastToastText = ""
+    private var lastToastAt = Date.distantPast
     func showToast(_ text: String) {
+        // 去重：同一句话 8 秒内只弹一次，杜绝「市场已更新」反复弹
+        let now = Date()
+        if text == lastToastText, now.timeIntervalSince(lastToastAt) < 8 { return }
+        lastToastText = text; lastToastAt = now
+        toastToken += 1
+        let token = toastToken
         withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { toast = text }
         Task {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
-            withAnimation(.easeOut(duration: 0.3)) { if toast == text { toast = "" } }
+            if toastToken == token {
+                withAnimation(.easeOut(duration: 0.3)) { toast = "" }
+            }
         }
     }
 
