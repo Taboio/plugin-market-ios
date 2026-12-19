@@ -15,8 +15,9 @@ App 不绑定任何人的 Muse 账号：谁装就连谁自己的 Muse。
 - 市场数据：公共上游 skills.json，App 打开/下拉/每 60 秒检查自动拉取
 - 已装/动态：配对 API（每人一个配对码，只连自己的 Muse）
 - 技能详情：901 全文离线打包；新抓技能走 API 全文缓存接口实时拉全文
-- 翻译：iOS 系统翻译（Translation 框架）按手机系统语言设备端翻译详情，
-  中文系统显示中文；901 条中文简介已预译进数据，新技能简介设备端补译缓存
+- 中文：预翻译中文全文打包进 App（PluginMarket/details-zh.json），中文系统
+  详情优先显示中文、可切换原文；901 条中文简介已预译进数据；
+  新技能中文全文经 API（lang=zh）拉取缓存。不调系统翻译、不弹语言包下载窗
 - App 内带兜底快照 + 离线资源，断网也能看
 
 ## 打包
@@ -30,4 +31,4 @@ GitHub Actions 自动打包未签名 IPA（macos-15 + XcodeGen）。
 GitHub Actions 定时任务 `.github/workflows/sync-skills.yml` 每天北京时间 07:30
 抓 awesome-muse-skills 最新 `skills.json`，跑 `scripts/sync_skills.py` 更新
 `data/skills.json`（保留已有中文简介）、分类表和 App 内置兜底快照，
-有变化才提交。新技能详情全文由 App 经 API 实时拉取并按系统语言翻译。
+有变化才提交。新技能详情全文由 App 经 API 实时拉取，中文全文走 API 预翻译（lang=zh）。

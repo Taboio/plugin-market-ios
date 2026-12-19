@@ -30,7 +30,6 @@ struct RecommendView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await store.refresh(announce: true) }
-        .background(DescriptionTranslator(skills: store.recommendedSkills, store: store))
         .sheet(item: $selected) { skill in
             SkillSheet(skill: skill,
                        categoryName: store.categoryName(skill.category),
@@ -180,7 +179,6 @@ struct AllView: View {
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await store.refresh(announce: true) }
             }
-            DescriptionTranslator(skills: pageItems, store: store)
         }
         .sheet(item: $selected) { skill in
             SkillSheet(skill: skill,

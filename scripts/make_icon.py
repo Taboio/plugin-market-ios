@@ -7,6 +7,8 @@
   icon-<name>.jpg      全部技能图标     192x192  JPEG q80
   details.json         全部 901 技能 SKILL.md 全文（离线完整内容）
 Resources 不进仓库，由 CI 每次打包时现生成（本地实跑后应删掉）。
+预翻译中文全文 PluginMarket/details-zh.json 不归本脚本生成/清理，
+由 XcodeGen sources 随 PluginMarket/ 一起打包。
 只依赖 Pillow + 标准库；配色/纹理由名字哈希做确定性种子，同一技能每次生成一致。
 """
 import colorsys
@@ -373,12 +375,18 @@ def make_resources():
         cat_count[s.get("category", "")] = cat_count.get(s.get("category", ""), 0) + 1
 
     os.makedirs(RESOURCES, exist_ok=True)
+    # 清理只删 Resources/ 内的生成物。预翻译中文全文 details-zh.json 放在
+    # PluginMarket/ 下（不在 Resources/），由 XcodeGen sources 直接打包进 App，
+    # 这里绝不能删它，也不用复制进 Resources（会重复打包一份）。
     for stale in (glob.glob(os.path.join(RESOURCES, "cat-*.jpg"))
                   + glob.glob(os.path.join(RESOURCES, "rec-*.jpg"))
                   + glob.glob(os.path.join(RESOURCES, "icon-*.jpg"))
                   + [os.path.join(RESOURCES, "details.json")]):
         if os.path.exists(stale):
             os.remove(stale)
+    zh_path = os.path.join(ROOT, "PluginMarket", "details-zh.json")
+    print("details-zh.json bundled" if os.path.exists(zh_path)
+          else "details-zh.json missing (detail falls back to original/API)")
 
     for slug, zh in categories.items():
         subtitle = f"{slug.upper()} · {cat_count.get(slug, 0)} 个技能"

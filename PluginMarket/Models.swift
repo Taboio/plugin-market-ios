@@ -76,6 +76,12 @@ final class Store {
     var lastSync: String = ""
     var toast: String = ""
     var details: [String: String] = [:]
+    /// 预翻译中文全文（包内 details-zh.json + API 拉取缓存），中文系统详情优先显示
+    var detailsZh: [String: String] = [:]
+    /// 包内中文简介底表：缓存/上游 zh 为空时永远用它补齐，防列表简介变英文
+    @ObservationIgnored private var bundledZh: [String: String] = [:]
+    /// API 拉到的中文全文（单独落盘缓存，不重复存包内那份）
+    @ObservationIgnored private var fetchedDetailsZh: [String: String] = [:]
 
     /// 市场数据走公共上游仓库，不依赖任何个人仓库，谁装都一样
     static let skillsURL = URL(string: "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills.json")!
@@ -110,7 +116,7 @@ final class Store {
         Locale.preferredLanguages.first ?? Locale.current.identifier
     }
     var prefersChinese: Bool { systemLanguage.lowercased().hasPrefix("zh") }
-    /// 设备端翻译缓存（新抓技能的简介/分类名），持久保存
+    /// 旧版设备端翻译缓存（只读兼容已存的简介/分类名，不再新增、不再调系统翻译）
     var translatedText: [String: String] =
         UserDefaults.standard.dictionary(forKey: "translatedText") as? [String: String] ?? [:] {
         didSet { UserDefaults.standard.set(translatedText, forKey: "translatedText") }
@@ -139,6 +145,8 @@ final class Store {
            let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([Skill].self, from: data) {
             skills = decoded
+            bundledZh = Dictionary(uniqueKeysWithValues:
+                decoded.filter { !$0.zh.isEmpty }.map { ($0.name, $0.zh) })
         }
         if let url = Bundle.main.url(forResource: "manifest", withExtension: "json"),
            let data = try? Data(contentsOf: url),
@@ -149,6 +157,19 @@ final class Store {
            let data = try? Data(contentsOf: url),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             details = decoded
+        }
+        // 预翻译中文全文：包内 details-zh 分片作底，API 拉取缓存覆盖补齐
+        for part in 0..<8 {
+            if let url = resourceURL("details-zh-\(part)", "json"),
+               let data = try? Data(contentsOf: url),
+               let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                for (k, v) in decoded { detailsZh[k] = v }
+            }
+        }
+        if let data = try? Data(contentsOf: cacheURL("details-zh")),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            fetchedDetailsZh = decoded
+            for (k, v) in decoded where !v.isEmpty { detailsZh[k] = v }
         }
         // 已配对才恢复该账号的已装缓存；未配对保持空已装，不预显
         if paired, let data = try? Data(contentsOf: cacheURL("manifest")),
@@ -161,7 +182,22 @@ final class Store {
         }
         if let data = try? Data(contentsOf: cacheURL("skills")),
            let decoded = try? JSONDecoder().decode([Skill].self, from: data), !decoded.isEmpty {
-            skills = decoded
+            // 旧缓存可能 zh 全空（被上游原文污染）：用包内 zh 补齐后显示，并回写含 zh 的合并版
+            let merged = withBundledZh(decoded)
+            skills = merged
+            if merged != decoded, let encoded = try? JSONEncoder().encode(merged) {
+                try? encoded.write(to: cacheURL("skills"))
+            }
+        }
+    }
+
+    /// zh 为空的技能用包内中文简介补齐（包内永远作底，不覆盖已有 zh）
+    private func withBundledZh(_ list: [Skill]) -> [Skill] {
+        guard !bundledZh.isEmpty else { return list }
+        return list.map { skill in
+            var skill = skill
+            if skill.zh.isEmpty { skill.zh = bundledZh[skill.name] ?? "" }
+            return skill
         }
     }
 
@@ -236,7 +272,11 @@ final class Store {
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
             let newSkills = try JSONDecoder().decode([Skill].self, from: data)
             guard !newSkills.isEmpty else { return false }
-            let zhMap = Dictionary(uniqueKeysWithValues: skills.filter { !$0.zh.isEmpty }.map { ($0.name, $0.zh) })
+            // zh 合并：上游自带优先；为空时先用当前列表已有的，再用包内底表补齐，
+            // 不能只靠当前 skills（它可能已被旧缓存污染成 zh 全空）
+            var zhMap: [String: String] = [:]
+            for skill in skills where !skill.zh.isEmpty { zhMap[skill.name] = skill.zh }
+            for (name, zh) in bundledZh where zhMap[name] == nil { zhMap[name] = zh }
             let merged = newSkills.map { skill -> Skill in
                 var skill = skill
                 if skill.zh.isEmpty { skill.zh = zhMap[skill.name] ?? "" }
@@ -348,6 +388,30 @@ final class Store {
             }
         }
         return details[skill.name] ?? skill.description
+    }
+
+    /// 新技能中文全文：向 API 要预翻译（lang=zh），成功缓存 detailsZh 并落盘；
+    /// 失败/无中文静默返回 nil，详情显示原文。绝不调系统翻译、不弹窗。
+    func fetchDetailZh(for skill: Skill) async -> String? {
+        if let zh = detailsZh[skill.name], !zh.isEmpty { return zh }
+        let encoded = skill.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? skill.name
+        guard let url = URL(string: "\(Self.apiBase)/api/skill?name=\(encoded)&lang=zh") else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("PluginMarket-iOS", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 15
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = obj["text"] as? String, !text.isEmpty else { return nil }
+        if let ok = obj["ok"] as? Bool, !ok { return nil }
+        // 确认真是中文全文才缓存，避免把英文回退当译文存下
+        guard text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { return nil }
+        detailsZh[skill.name] = text
+        fetchedDetailsZh[skill.name] = text
+        if let cacheData = try? JSONEncoder().encode(fetchedDetailsZh) {
+            try? cacheData.write(to: cacheURL("details-zh"))
+        }
+        return text
     }
 
     func copyPairPhrase() {
