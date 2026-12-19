@@ -1,0 +1,53 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'data/**'
+      - 'README.md'
+  workflow_dispatch:
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+jobs:
+  build-unsigned:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Select Xcode 16
+        run: |
+          for v in 16.4 16.3 16.2 16.1 16; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app/Contents/Developer"; break; fi
+          done
+          xcodebuild -version
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate app icon
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 scripts/make_icon.py
+      - name: Generate project
+        run: xcodegen generate
+      - name: Download iOS platform
+        run: xcodebuild -downloadPlatform iOS || true
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild -project PluginMarket.xcodeproj -scheme PluginMarket -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -archivePath build/PluginMarket.xcarchive archive
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/PluginMarket.xcarchive/Products/Applications/PluginMarket.app Payload/
+          zip -qr PluginMarket-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh PluginMarket-unsigned.ipa
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PluginMarket-unsigned
+          path: PluginMarket-unsigned.ipa
+          if-no-files-found: error
