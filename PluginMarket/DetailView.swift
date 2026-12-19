@@ -54,7 +54,7 @@ struct SkillDetailContent: View {
                     blockView(block)
                 }
             }
-            if needsTranslation, #available(iOS 18.0, *), !originalBlocks.isEmpty,
+            if #available(iOS 18.0, *), needsTranslation, !originalBlocks.isEmpty,
                translatedBlocks.isEmpty {
                 DetailTranslator(blocks: originalBlocks,
                                  targetLanguageID: targetLanguageID) { result in
@@ -281,7 +281,7 @@ struct DescriptionTranslator: View {
     var store: Store
 
     var body: some View {
-        if store.prefersChinese, #available(iOS 18.0, *) {
+        if #available(iOS 18.0, *), store.prefersChinese {
             let missing = skills.filter {
                 $0.zh.isEmpty && store.translatedText["desc:\($0.name)"] == nil
             }
