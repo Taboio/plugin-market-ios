@@ -32,6 +32,10 @@ targets:
           - HatchClient.swift
           - Noise.swift
           - Proto.swift
+          - Artwork
+      - path: MuseAccounts/Artwork
+        type: folder
+        buildPhase: resources
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

@@ -33,6 +33,7 @@ enum Artwork {
     private static var cache: [String: UIImage] = [:]
     static func image(_ name: String) -> Image {
         if let ui = cache[name] { return Image(uiImage: ui) }
+        if let p = Bundle.main.path(forResource: name, ofType: "png", inDirectory: "Artwork"), let ui = UIImage(contentsOfFile: p) { cache[name] = ui; return Image(uiImage: ui) }
         if let ui = UIImage(named: name) { cache[name] = ui; return Image(uiImage: ui) }
         return Image(systemName: "photo")
     }
