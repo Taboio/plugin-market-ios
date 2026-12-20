@@ -21,6 +21,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
     private var refreshTask: Task<Void, Never>?
     private var manualOff = false
     private var reconnectAttempt = 0
+    private var pingFailures = 0   // 连续心跳失败计数，单次不判死
     private var subscribedKeys = Set<String>()   // 本条连接上已就绪的订阅（global/sessionId）
     private var sendChains: [String: Task<Void, Never>] = [:]  // 每会话发送队列，串行排队
     let log: LogFn
@@ -152,8 +153,11 @@ final class AccountRuntime: ObservableObject, Identifiable {
             group.cancelAll()
             return first
         }
-        if !ok, connected, !manualOff {
-            log("心跳无响应，自动重连")
+        if ok { pingFailures = 0; return }
+        pingFailures += 1
+        if pingFailures >= 2, connected, !manualOff {
+            pingFailures = 0
+            log("心跳连续无响应，自动重连")
             status = "连接假死，自动重连中…"
             connected = false
             subscribedKeys = []
@@ -308,7 +312,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
     private func handlePresentation(_ payload: [String: Any]) {
         let sid = payload.str("session_id")
         let data = payload.dict("data")
-        for kind in ["images", "videos"] {
+        for kind in ["images", "videos", "files", "documents", "attachments"] {
             for item in data.arr(kind) {
                 let variants = item["variants"] as? [String: Any] ?? [:]
                 if let url = variants["original"] as? String {
@@ -322,13 +326,20 @@ final class AccountRuntime: ObservableObject, Identifiable {
         guard let conn, let comps = URLComponents(string: url) else { return }
         var path = comps.path
         if let q = comps.query { path += "?\(q)" }
+        let name = comps.pathComponents.last ?? "附件"
         Task {
             if let resp = try? await conn.call(verb: "GET", path: path), resp.status == 200,
-               UIImage(data: resp.body) != nil {
+               !resp.body.isEmpty {
                 await MainActor.run {
                     var list = self.messages[sessionId] ?? []
-                    list.append(ChatMessage(role: "assistant", text: "",
-                                            accountId: self.account.id, imageData: resp.body))
+                    if UIImage(data: resp.body) != nil {
+                        list.append(ChatMessage(role: "assistant", text: "",
+                                                accountId: self.account.id, imageData: resp.body))
+                    } else {
+                        list.append(ChatMessage(role: "assistant", text: "",
+                                                accountId: self.account.id,
+                                                fileName: name, fileData: resp.body))
+                    }
                     self.messages[sessionId] = list
                 }
             }
@@ -482,7 +493,16 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 msgs.append(ChatMessage(role: "assistant", text: text, accountId: account.id))
             }
         }
-        if !msgs.isEmpty { messages[sessionId] = msgs }
+        if !msgs.isEmpty {
+            // 同步合并：历史为准，但保留本地刚发/正在流式、历史里还没有的
+            let existing = messages[sessionId] ?? []
+            let histKeys = Set(msgs.map { $0.role + "|" + $0.text })
+            let localOnly = existing.filter {
+                !$0.done || $0.imageData != nil || $0.fileData != nil
+                    || !histKeys.contains($0.role + "|" + $0.text)
+            }
+            messages[sessionId] = msgs + localOnly.filter { !$0.text.isEmpty || $0.imageData != nil || $0.fileData != nil }
+        }
         log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条（事件 \(events.count) 个）")
         return true
     }
@@ -490,14 +510,17 @@ final class AccountRuntime: ObservableObject, Identifiable {
     // text=界面显示原文；wireText=实际发给 Muse 的文本（记忆融合注入时带共享上下文）
     // 同一会话串行排队：上一条没发完，下一条自动等，不并发撞 409。
     func send(sessionId: String, text: String, image: Data? = nil,
+              fileName: String? = nil, fileData: Data? = nil,
               wireText: String? = nil) async {
         var list = messages[sessionId] ?? []
-        list.append(ChatMessage(role: "user", text: text, accountId: account.id, imageData: image))
+        list.append(ChatMessage(role: "user", text: text, accountId: account.id,
+                                imageData: image, fileName: fileName ?? "", fileData: fileData))
         messages[sessionId] = list
         let prev = sendChains[sessionId]
         let job = Task { [weak self] in
             await prev?.value
-            await self?.deliver(sessionId: sessionId, text: text, image: image, wireText: wireText)
+            await self?.deliver(sessionId: sessionId, text: text, image: image,
+                                fileName: fileName, fileData: fileData, wireText: wireText)
         }
         sendChains[sessionId] = job
         await job.value
@@ -515,18 +538,25 @@ final class AccountRuntime: ObservableObject, Identifiable {
     // 409=会话正忙（上一轮还在生成/别处正在回复）。不报错放弃：
     // 等订阅就绪后排队自动重发，退避最长约 3 分钟，界面中文说明。
     private func deliver(sessionId: String, text: String, image: Data?,
+                         fileName: String? = nil, fileData: Data? = nil,
                          wireText: String?) async {
         let wire = wireText ?? text
         let noticeId = "send-notice-\(UUID().uuidString)"
         var body: [String: Any] = ["message": wire,
                                    "capabilities": ["delta_stream", "chat_cancel"]]
         if !sessionId.isEmpty { body["session_id"] = sessionId }
+        var items: [[String: Any]] = []
         if let image {
-            body["items"] = [
-                ["type": "text", "text": wire],
-                ["type": "image", "mime_type": "image/jpeg",
-                 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"],
-            ]
+            items.append(["type": "image", "mime_type": "image/jpeg",
+                          "data_base64": image.base64EncodedString(), "filename": "photo.jpg"])
+        }
+        if let fileData {
+            let name = fileName ?? "file"
+            items.append(["type": "file", "mime_type": Self.mimeType(name),
+                          "data_base64": fileData.base64EncodedString(), "filename": name])
+        }
+        if !items.isEmpty {
+            body["items"] = [["type": "text", "text": wire]] + items
         }
         let delays: [Double] = [3, 5, 8, 12, 20, 30, 45, 60]
         for attempt in 0...delays.count {
@@ -577,6 +607,25 @@ final class AccountRuntime: ObservableObject, Identifiable {
                   text: "排队等了 3 分钟对方还在忙，这条没发出去。等回复结束后再发一次。")
     }
 
+    static func mimeType(_ name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "pdf": return "application/pdf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "txt", "md": return "text/plain"
+        case "json": return "application/json"
+        case "mp4": return "video/mp4"
+        case "mp3": return "audio/mpeg"
+        case "wav": return "audio/wav"
+        case "zip": return "application/zip"
+        case "doc": return "application/msword"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "xls": return "application/vnd.ms-excel"
+        case "xlsx": return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        default: return "application/octet-stream"
+        }
+    }
+
     func cancel(sessionId: String) async {
         _ = try? await conn?.call(verb: "POST", path: "/chat/cancel",
                                   body: ["session_id": sessionId])
@@ -588,7 +637,9 @@ final class AccountRuntime: ObservableObject, Identifiable {
 final class Store: ObservableObject {
     @Published var runtimes: [AccountRuntime] = []
     @Published var logs: [String] = []
-    @Published var groupIds: [String] = [] // 群聊选中的账号
+    @Published var groupIds: [String] = [] { // 群聊选中的账号（持久保存）
+        didSet { UserDefaults.standard.set(groupIds, forKey: "groupIds") }
+    }
     // 记忆融合：大号小号共用一份共享记忆。官方协议没有服务端记忆合并接口，
     // App 把共享记忆注入每个账号的会话上下文，两个 Muse 都按同一份记忆回答。
     @Published var sharedMemoryEnabled: Bool {
@@ -649,7 +700,9 @@ final class Store: ObservableObject {
         runtimes = accounts.map { AccountRuntime(account: $0, log: { [weak self] s in
             Task { @MainActor in self?.log(s) }
         }) }
-        groupIds = Array(runtimes.prefix(2).map { $0.id })
+        let saved = UserDefaults.standard.stringArray(forKey: "groupIds") ?? []
+        let valid = saved.filter { id in runtimes.contains { $0.id == id } }
+        groupIds = valid.isEmpty ? Array(runtimes.prefix(2).map { $0.id }) : valid
     }
     func save() {
         let accounts = runtimes.map { $0.account }

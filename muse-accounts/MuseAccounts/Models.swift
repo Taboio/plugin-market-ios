@@ -36,6 +36,8 @@ struct ChatMessage: Identifiable, Equatable {
     var accountId: String = "" // 群聊归属
     var time: Date = Date()
     var imageData: Data?
+    var fileName: String = ""
+    var fileData: Data?
     var done: Bool = true
     var commentary: Bool = false
 }

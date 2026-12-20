@@ -217,6 +217,7 @@ final class HatchConnection {
     private var chunkHandlers: [Int64: (Data) -> Void] = [:]
     private var firstResponse: [Int64: CheckedContinuation<Int, Error>] = [:]
     private var assemblies: [Int64: (total: Int, parts: [Int: Data])] = [:]
+    private var sendTail: Task<Void, Never>?   // 发送串行队列：加密 nonce 必须与上网顺序一致
     private(set) var connected = false
     var onDisconnect: (() -> Void)?
 
@@ -263,7 +264,14 @@ final class HatchConnection {
             do {
                 let data = try await receiveData(t)
                 guard let plain = recvCipher?.decrypt(ad: Data(), ciphertext: data) else {
-                    log("收到帧解密失败，连接可能已坏"); continue
+                    // nonce 已错位，后续帧也解不开：立即断开走自动重连，别假活
+                    let e = NSError(domain: "Muse", code: 5,
+                                    userInfo: [NSLocalizedDescriptionKey: "收到帧解密失败，自动重连"])
+                    connected = false
+                    log("收到帧解密失败，自动重连")
+                    failAll(e)
+                    onDisconnect?()
+                    break
                 }
                 handleTransportFrame(plain)
             } catch {
@@ -346,11 +354,22 @@ final class HatchConnection {
             throw NSError(domain: "Muse", code: 4,
                           userInfo: [NSLocalizedDescriptionKey: "还没连上，先点连接。"])
         }
-        // 加密与发送串行保 nonce 序
-        for chunk in Frame.transportFrames(Frame.serviceRequest(service: service, frame: frame)) {
-            let ct = sendCipher.encrypt(ad: Data(), plaintext: chunk)
-            try await task.send(.data(ct))
+        // 加密与发送必须串行：并发请求若加密顺序与上网顺序不一致，
+        // 服务端按 nonce 顺序解密会失败并断开（连上几秒就断的主因）。
+        // 所有帧排进同一条队列，前一帧发完才加密发送下一帧。
+        let chunks = Frame.transportFrames(Frame.serviceRequest(service: service, frame: frame))
+        lock.lock()
+        let prev = sendTail
+        let work = Task { () throws -> Void in
+            await prev?.value
+            for chunk in chunks {
+                let ct = sendCipher.encrypt(ad: Data(), plaintext: chunk)
+                try await task.send(.data(ct))
+            }
         }
+        sendTail = Task { _ = try? await work.value }
+        lock.unlock()
+        try await work.value
     }
 
     // 普通请求：等完整响应

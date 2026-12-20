@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import UniformTypeIdentifiers
 
 
 // MARK: - 主题（液态玻璃 + 柔和渐变氛围，参考 ui-ux-pro-max / design-resources）
@@ -49,9 +50,9 @@ struct RootView: View {
             }
             .padding(6)
             .frame(maxWidth: 430)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
@@ -59,7 +60,7 @@ struct RootView: View {
         }
     }
     private func tabItem(_ i: Int, _ title: String, _ icon: String) -> some View {
-        Button { tab = i } label: {
+        Button { withTransaction(Transaction(animation: nil)) { tab = i } } label: {
             VStack(spacing: 2) {
                 Image(systemName: icon).font(.system(size: 19, weight: .semibold))
                 Text(title).font(.system(size: 11, weight: .medium))
@@ -172,6 +173,9 @@ struct BubbleView: View {
                 Image(uiImage: img).resizable().scaledToFit()
                     .frame(maxWidth: 240).clipShape(RoundedRectangle(cornerRadius: 16))
             }
+            if let data = msg.fileData, !msg.fileName.isEmpty {
+                FileChip(name: msg.fileName, data: data, mine: msg.role == "user")
+            }
             if !msg.text.isEmpty {
                 Text(msg.text)
                     .font(.body)
@@ -197,12 +201,41 @@ struct BubbleView: View {
     }
 }
 
+struct FileChip: View {
+    let name: String; let data: Data; var mine = false
+    @State private var url: URL?
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "doc.fill").font(.system(size: 22))
+                .foregroundStyle(mine ? Color.white : Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.subheadline.bold()).lineLimit(1)
+                Text("\(max(1, data.count / 1024)) KB · 点按分享/保存")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let url {
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.07)))
+        .onAppear {
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try? data.write(to: u); url = u
+        }
+    }
+}
+
 struct Composer: View {
     @Binding var text: String
     var sending: Bool
-    var onSend: (Data?) -> Void
+    var onSend: (Data?, String?, Data?) -> Void
     @State private var photo: PhotosPickerItem?
     @State private var imageData: Data?
+    @State private var showFilePicker = false
+    @State private var fileName: String?
+    @State private var fileData: Data?
     var body: some View {
         VStack(spacing: 6) {
             if let imageData, let img = UIImage(data: imageData) {
@@ -215,10 +248,26 @@ struct Composer: View {
                     Spacer()
                 }
             }
+            if let fileName, let fileData {
+                HStack(spacing: 8) {
+                    Image(systemName: "doc.fill").foregroundStyle(Color.accentColor)
+                    Text(fileName).font(.subheadline).lineLimit(1)
+                    Text("\(max(1, fileData.count / 1024)) KB").font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button { self.fileName = nil; self.fileData = nil } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
             HStack(alignment: .bottom, spacing: 10) {
                 PhotosPicker(selection: $photo, matching: .images) {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 30)).foregroundStyle(Color.accentColor)
+                }
+                Button { showFilePicker = true } label: {
+                    Image(systemName: "paperclip.circle.fill")
+                        .font(.system(size: 30)).foregroundStyle(Color.secondary)
                 }
                 .onChange(of: photo) { _, item in
                     Task {
@@ -237,14 +286,16 @@ struct Composer: View {
                         .stroke(Color.primary.opacity(0.07)))
                 Button {
                     let img = imageData; imageData = nil
-                    onSend(img)
+                    let fn = fileName; let fd = fileData
+                    fileName = nil; fileData = nil
+                    onSend(img, fn, fd)
                 } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 38, height: 38)
                         .background {
-                            if text.isEmpty && imageData == nil {
+                            if text.isEmpty && imageData == nil && fileData == nil {
                                 Circle().fill(Color.secondary.opacity(0.35))
                             } else {
                                 Circle().fill(Theme.brand)
@@ -252,7 +303,7 @@ struct Composer: View {
                             }
                         }
                 }
-                .disabled(text.isEmpty && imageData == nil)
+                .disabled(text.isEmpty && imageData == nil && fileData == nil)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -262,6 +313,16 @@ struct Composer: View {
                                    startPoint: .top, endPoint: .bottom)))
         .shadow(color: .black.opacity(0.10), radius: 14, y: 5)
         .padding(.horizontal, 12).padding(.top, 6)
+        .fileImporter(isPresented: $showFilePicker,
+                      allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result,
+               url.startAccessingSecurityScopedResource() {
+                defer { url.stopAccessingSecurityScopedResource() }
+                if let data = try? Data(contentsOf: url), data.count <= 20 * 1024 * 1024 {
+                    fileName = url.lastPathComponent; fileData = data
+                }
+            }
+        }
     }
 }
 
@@ -477,11 +538,11 @@ struct ChatView: View {
             .frame(maxHeight: .infinity)
             // 输入框常显；底部留出浮动 Tab 栏高度，避免被 Tab 盖住
             // （NavigationStack 推入页不吃根视图的 safeAreaInset）
-            Composer(text: $text, sending: runtime.replying) { img in
+            Composer(text: $text, sending: runtime.replying) { img, fn, fd in
                 let t = text; text = ""
                 let wire = store.wireText(runtime: runtime, sessionId: activeSessionId, text: t)
                 Task { await runtime.send(sessionId: activeSessionId, text: t, image: img,
-                                          wireText: wire) }
+                                          fileName: fn, fileData: fd, wireText: wire) }
             }
             .padding(.bottom, 76)
         }
@@ -489,6 +550,11 @@ struct ChatView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task { await prepare() }
+        .onChange(of: runtime.connected) { _, on in
+            // 重连后自动同步：会话列表 + 本会话历史合并，不覆盖本地新消息
+            if on { Task { await runtime.loadSessions()
+                           _ = await runtime.loadHistory(sessionId: activeSessionId) } }
+        }
     }
 
     private func prepare() async {
@@ -517,10 +583,11 @@ struct ChatView: View {
     }
 }
 
-// MARK: - 群聊 Tab（双号并行）
+// MARK: - 群聊 Tab（建群选账号 + 双号并行）
 struct GroupTab: View {
     @EnvironmentObject var store: Store
     @State private var text = ""
+    @State private var showCreate = false
     private var members: [AccountRuntime] {
         store.runtimes.filter { store.groupIds.contains($0.id) }
     }
@@ -529,7 +596,6 @@ struct GroupTab: View {
         for rt in members {
             all += rt.messages[rt.account.groupSessionId] ?? []
         }
-        // 用户消息每账号一份，群聊只显示一份
         var seen = Set<String>()
         return all.sorted { $0.time < $1.time }.filter { m in
             if m.role == "user" {
@@ -543,10 +609,32 @@ struct GroupTab: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                memberBar
                 if members.count < 2 {
-                    EmptyState(icon: "person.2",
-                               title: "群聊要两个账号",
-                               text: "添加并在「账号」页勾选两个 Muse，群聊里同题双号同时并行回复。")
+                    VStack(spacing: 14) {
+                        Image(systemName: "person.2.badge.plus")
+                            .font(.system(size: 40, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 92, height: 92)
+                            .background(Circle().fill(Theme.brand)
+                                .shadow(color: Color.purple.opacity(0.35), radius: 16, y: 8))
+                        Text(members.isEmpty ? "还没建群" : "群里还差一个账号")
+                            .font(.title3.bold())
+                        Text("点下面「建群 / 选账号」，勾选两个 Muse 拉进群，群聊里同题双号同时并行回复。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button { showCreate = true } label: {
+                            Label("建群 / 选账号", systemImage: "plus.circle.fill")
+                                .font(.headline)
+                                .padding(.horizontal, 22).padding(.vertical, 13)
+                                .background(Theme.brand, in: Capsule())
+                                .foregroundStyle(.white)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(32)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -555,6 +643,12 @@ struct GroupTab: View {
                                     ForEach(rt.approvals) { card in
                                         ApprovalCardView(runtime: rt, card: card)
                                     }
+                                }
+                                if merged.isEmpty {
+                                    Text("群建好了，在下面发第一条，两个 Muse 会同时回复。")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .padding(.top, 70).padding(.horizontal, 32)
                                 }
                                 ForEach(merged) { msg in
                                     groupRow(msg).id(msg.id)
@@ -577,18 +671,56 @@ struct GroupTab: View {
                             }
                         }
                     }
-                    Composer(text: $text, sending: false) { img in
+                    Composer(text: $text, sending: false) { img, fn, fd in
                         let t = text; text = ""
-                        sendToAll(t, img)
+                        sendToAll(t, img, fn, fd)
                     }
                     .padding(.bottom, 76)
                 }
             }
             .background(AmbientBackground())
             .navigationTitle("群聊")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showCreate = true } label: {
+                        Label("建群", systemImage: "person.2.badge.plus")
+                    }
+                }
+            }
+            .sheet(isPresented: $showCreate) { CreateGroupView() }
             .task { await prepare() }
+            .onChange(of: store.groupIds) { _, _ in Task { await prepare() } }
         }
     }
+
+    private var memberBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(members) { rt in
+                    HStack(spacing: 7) {
+                        AvatarView(runtime: rt, size: 28)
+                        Text(rt.account.name).font(.subheadline.bold()).lineLimit(1)
+                        Circle().fill(rt.connected ? Color.green : Color.gray)
+                            .frame(width: 7, height: 7)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.07)))
+                }
+                Button { showCreate = true } label: {
+                    Label(members.isEmpty ? "建群" : "加人", systemImage: "plus")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 14).padding(.vertical, 9)
+                        .background(Theme.brand, in: Capsule())
+                        .foregroundStyle(.white)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+        }
+    }
+
     @ViewBuilder
     private func groupRow(_ msg: ChatMessage) -> some View {
         if msg.role == "user" {
@@ -604,23 +736,21 @@ struct GroupTab: View {
                 Spacer(minLength: 40)
             }
         } else {
-            EmptyView()
+            HStack { BubbleView(msg: msg); Spacer(minLength: 40) }
         }
     }
     private func prepare() async {
         for rt in members {
             if rt.account.groupSessionId.isEmpty {
                 rt.account.groupSessionId = UUID().uuidString.lowercased()
-                store.save()
             }
             rt.ensureConnected()
             try? await rt.subscribe(sessionId: rt.account.groupSessionId)
+            _ = await rt.loadHistory(sessionId: rt.account.groupSessionId)
         }
         store.save()
     }
-    private func sendToAll(_ t: String, _ img: Data?) {
-        // 双号同时并行：两条独立连接同时发，不等一个答完。
-        // 记忆融合：共享记忆注入两边，并把其他成员上一条回复互通给每个账号。
+    private func sendToAll(_ t: String, _ img: Data?, _ fn: String?, _ fd: Data?) {
         for rt in members {
             let sid = rt.account.groupSessionId
             var extra = ""
@@ -634,7 +764,70 @@ struct GroupTab: View {
                 extra = others.joined(separator: "\n\n")
             }
             let wire = store.wireText(runtime: rt, sessionId: sid, text: t, extra: extra)
-            Task { await rt.send(sessionId: sid, text: t, image: img, wireText: wire) }
+            Task { await rt.send(sessionId: sid, text: t, image: img,
+                                 fileName: fn, fileData: fd, wireText: wire) }
+        }
+    }
+}
+
+// 建群：勾选账号拉进群（选择持久保存）
+struct CreateGroupView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Text("勾选要拉进群的 Muse 账号，至少两个。群聊里发一条，群里每个 Muse 同时并行回复。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if store.runtimes.isEmpty {
+                    Section {
+                        Text("还没添加账号，先去「账号」页用邮箱验证码登录。")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(store.runtimes) { rt in
+                    Button {
+                        if store.groupIds.contains(rt.id) {
+                            store.groupIds.removeAll { $0 == rt.id }
+                        } else {
+                            store.groupIds.append(rt.id)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            AvatarView(runtime: rt, size: 44)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(rt.account.name).font(.headline)
+                                    .foregroundStyle(.primary)
+                                Text(rt.account.email).font(.caption)
+                                    .foregroundStyle(.secondary).lineLimit(1)
+                                Text(rt.connected ? "已连接" : rt.status)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: store.groupIds.contains(rt.id)
+                                  ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 24))
+                                .foregroundStyle(store.groupIds.contains(rt.id)
+                                                 ? Color.accentColor : Color.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Section {
+                    Text("已选 \(store.groupIds.count) 个" +
+                         (store.groupIds.count >= 2 ? "，可以开始群聊了。" : "，再选一个就能建群。"))
+                        .font(.subheadline)
+                }
+            }
+            .navigationTitle("建群 / 选账号")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
         }
     }
 }
