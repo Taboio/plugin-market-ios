@@ -273,50 +273,18 @@ struct MessagesTab: View {
                                title: "还没添加账号",
                                text: "去「账号」页用邮箱验证码登录你的 Muse，名称头像会自动同步。")
                 } else {
-                    List {
-                        ForEach(store.runtimes) { rt in
-                            Section {
-                                NavigationLink {
-                                    ChatView(runtime: rt, sessionId: primaryId(rt),
-                                             title: rt.account.name)
-                                } label: {
-                                    HStack(spacing: 12) {
-                                        AvatarView(runtime: rt)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(rt.account.name).font(.headline)
-                                            Text(rt.status).font(.caption)
-                                                .foregroundStyle(.secondary).lineLimit(1)
-                                        }
-                                        Spacer()
-                                        if !rt.approvals.isEmpty {
-                                            Text("\(rt.approvals.count) 待批准")
-                                                .font(.caption.bold()).foregroundStyle(.orange)
-                                        }
-                                    }
-                                }
-                                ForEach(rt.sessions.filter { !$0.isPrimary }.prefix(8)) { s in
-                                    NavigationLink {
-                                        ChatView(runtime: rt, sessionId: s.id, title: s.title)
-                                    } label: {
-                                        HStack {
-                                            Image(systemName: "bubble.left").foregroundStyle(.secondary)
-                                            Text(s.title).lineLimit(1)
-                                            if s.unread > 0 {
-                                                Spacer()
-                                                Text("\(s.unread)").font(.caption.bold())
-                                                    .foregroundStyle(.white)
-                                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                                    .background(Color.red, in: Capsule())
-                                            }
-                                        }
-                                    }
-                                }
+                    ScrollView {
+                        LazyVStack(spacing: 16) {
+                            ForEach(store.runtimes) { rt in
+                                accountCard(rt)
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        .padding(.bottom, 96)
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
             .background(AmbientBackground())
             .navigationTitle("消息")
             .task {
@@ -327,6 +295,86 @@ struct MessagesTab: View {
             }
         }
     }
+
+    @ViewBuilder
+    private func accountCard(_ rt: AccountRuntime) -> some View {
+        VStack(spacing: 0) {
+            NavigationLink {
+                ChatView(runtime: rt, sessionId: primaryId(rt),
+                         title: rt.account.name)
+            } label: {
+                HStack(spacing: 14) {
+                    AvatarView(runtime: rt, size: 54)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(rt.account.name).font(.headline)
+                                .foregroundStyle(.primary).lineLimit(1)
+                            if !rt.approvals.isEmpty {
+                                Text("\(rt.approvals.count) 待批准")
+                                    .font(.caption2.bold()).foregroundStyle(.white)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(Color.orange, in: Capsule())
+                            }
+                        }
+                        Text(rt.account.email).font(.caption)
+                            .foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Circle().fill(rt.connected ? Color.green : Color.gray)
+                                .frame(width: 7, height: 7)
+                            Text(rt.status).font(.caption)
+                                .foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(16)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            ForEach(rt.sessions.filter { !$0.isPrimary }.prefix(8)) { sess in
+                Divider().padding(.leading, 84)
+                NavigationLink {
+                    ChatView(runtime: rt, sessionId: sess.id, title: sess.title)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "bubble.left.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Theme.brandSoft)
+                                .overlay(Image(systemName: "bubble.left.fill")
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(Color.accentColor)))
+                        Text(sess.title).font(.subheadline)
+                            .foregroundStyle(.primary).lineLimit(1)
+                        Spacer()
+                        if sess.unread > 0 {
+                            Text("\(sess.unread)").font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Color.red, in: Capsule())
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
+        .overlay(RoundedRectangle(cornerRadius: 26)
+            .stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.primary.opacity(0.06)],
+                                   startPoint: .top, endPoint: .bottom)))
+        .shadow(color: .black.opacity(0.08), radius: 14, y: 6)
+    }
+
     private func primaryId(_ rt: AccountRuntime) -> String {
         rt.sessions.first(where: { $0.isPrimary })?.id ?? ""
     }
