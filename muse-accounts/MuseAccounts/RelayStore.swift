@@ -282,7 +282,7 @@ body["items"] = [["type": "image", "mime_type": "image/jpeg",
 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
 }
 let (code, obj) = await api(a.endpoint, "POST", "/api/accounts/\(a.accountId)/send", body: body)
-if code!= 200 {
+if code != 200 {
 replying.remove(a.id)
 showToast(obj.str("error").isEmpty? "发送失败，检查中转连接": obj.str("error"))
 }
@@ -337,7 +337,7 @@ body["items"] = [["type": "image", "mime_type": "image/jpeg",
 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
 }
 let (code, obj) = await api(groupEndpoint, "POST", "/api/groups/\(groupId)/send", body: body)
-if code!= 200 {
+if code != 200 {
 replying = []
 showToast(obj.str("error").isEmpty? "群发失败": obj.str("error"))
 }
