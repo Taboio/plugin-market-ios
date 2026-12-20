@@ -28,6 +28,7 @@ static let endpoints: [(key: String, label: String, base: String)] = [
 @Published var mediaCache: [String: Data] = [:]
 @Published var groupId = ""
 @Published var groupEndpoint = "aws"
+var groupIdsByEndpoint: [String: String] = [:] // 每分片一个群，跨分片并行派发
 
 private var tokens: [String: String] = [:] // endpoint -> token
 private var wsTasks: [String: URLSessionWebSocketTask] = [:]
@@ -35,6 +36,7 @@ private var seenFinal = Set<String>() // 回复去重：message_id / 内容指�
 private var streamMsgId: [String: String] = [:] // accountKey|session -> 流式消息 id
 private var hiddenSessions = Set<String>()
 private var hiddenSpaces = Set<String>()
+private var readBaseline: [String: Int] = [:] // session key -> 已读到的服务端未读数
 private var started = false
 
 init() {
@@ -47,6 +49,7 @@ tokens[ep.key] = t
 paired = !tokens.isEmpty
 hiddenSessions = Set(UserDefaults.standard.stringArray(forKey: "hiddenSessions") ?? [])
 hiddenSpaces = Set(UserDefaults.standard.stringArray(forKey: "hiddenSpaces") ?? [])
+readBaseline = (UserDefaults.standard.dictionary(forKey: "readBaseline") as? [String: Int]) ?? [:]
 if let d = UserDefaults.standard.data(forKey: "tasks"),
 let t = try? JSONDecoder().decode([TaskItem].self, from : d) { tasks = t}
 }
@@ -170,16 +173,29 @@ if hiddenSessions.contains(key) { continue}
 out.append(SessionInfo(id: key, accountKey: a.id, sessionId: sid,
 title: s.str("title").isEmpty ? "旁聊" : s.str("title"),
 isPrimary: s.bool("is_primary"),
-unread: Int(s.num("unread_count"))))
+unread: displayUnread(key: key, server: Int(s.num("unread_count")))))
 }
 }
 sessions = out
 }
 
+func displayUnread(key: String, server: Int) -> Int {
+let base = readBaseline[key] ?? 0
+if server < base { readBaseline[key] = 0; saveBaseline(); return server }
+return max(0, server - base)
+}
+func saveBaseline() { UserDefaults.standard.set(readBaseline, forKey: "readBaseline") }
+func markRead(_ s: SessionInfo) {
+// 服务端未读不随打开清零，本地记基线：点进即清零，之后只显示新增
+let cur = sessions.first(where: { $0.id == s.id })?.unread ?? s.unread
+readBaseline[s.id] = (readBaseline[s.id] ?? 0) + cur
+saveBaseline()
+if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].unread = 0 }
+}
 func refreshSpaces() async {
 var out: [SpaceItem] = []
 for ep in Self.endpoints where tokens[ep.key] != nil {
-let (code, obj) = await api(ep.key, "GET", "/api/spaces")
+let (code, obj) = await api(ep.key, "GET", "/api/spaces?scan=1")
 guard code == 200 else { continue}
 for s in obj.arr("spaces") {
 let sid = s.str("id", "slug", "asset_id"); if sid.isEmpty { continue}
@@ -232,20 +248,25 @@ let s = UUID().uuidString
 UserDefaults.standard.set(s, forKey: k)
 return s
 }
-func loadChat(_ a: RelayAccount) async {
-let sid = appSessionId(a)
+func loadChat(_ a: RelayAccount, sessionId: String? = nil) async {
+let sid = sessionId ?? appSessionId(a)
+let listKey = sessionId == nil ? a.id : a.id + "|" + sid
 let (code, obj) = await api(a.endpoint, "GET",
 "/api/accounts/\(a.accountId)/history?session_id=\(sid)&limit=50")
 guard code == 200 else { return}
 var msgs: [Msg] = []
-for m in obj.arr("messages") {
+for (idx, m) in obj.arr("messages").enumerated() {
 let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty { continue}
-msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString : m.str("id"),
+msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(listKey + "|\(idx)|" + m.str("role") + "|" + String(text.prefix(80))) : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: text, accountKey: a.id, sessionId: sid,
 mediaPaths: mediaPaths(m)))
 }
-chatMessages[a.id] = dedupMsgs(msgs)
+let cleaned = dedupMsgs(msgs)
+// 历史还没收录的本地消息（刚发的/流式中）保留，避免闪没和跳动
+let local = (chatMessages[listKey] ?? []).filter { l in
+!cleaned.contains { $0.role == l.role && $0.text == l.text } }
+chatMessages[listKey] = dedupMsgs(cleaned + local.filter { !$0.done || $0.role == "user" || Date().timeIntervalSince($0.time) < 180 })
 }
 private func mediaPaths(_ m: [String: Any]) -> [String] {
 var out: [String] = []
@@ -260,21 +281,63 @@ if !p.isEmpty { out.append(p)}
 }
 return Array(Set(out))
 }
+// 文本去重：整段重复、逐句重复、逐行重复都压掉（定稿/历史拼接常见）
+static func normalizeText(_ raw: String) -> String {
+var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+if t.count >= 2 && t.count % 2 == 0 {
+let half = t.index(t.startIndex, offsetBy: t.count / 2)
+if t[..<half] == t[half...] { t = String(t[..<half]) }
+}
+var lines: [String] = []
+for line in t.components(separatedBy: "\n") {
+if lines.last != line { lines.append(line) }
+}
+t = lines.joined(separator: "\n")
+// 逐句去重：同一句连着出现两次只留一次
+var parts: [String] = []; var cur = ""
+for ch in t {
+cur.append(ch)
+if "。！？!?；;".contains(ch) { parts.append(cur); cur = "" }
+}
+if !cur.isEmpty { parts.append(cur) }
+var out: [String] = []
+for part in parts {
+let key = part.trimmingCharacters(in: .whitespacesAndNewlines)
+if key.isEmpty { continue }
+if out.last?.trimmingCharacters(in: .whitespacesAndNewlines) == key { continue }
+out.append(part)
+}
+return out.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+}
 private func dedupMsgs(_ msgs: [Msg]) -> [Msg] {
-var seen = Set<String>(); var out: [Msg] = []
-for m in msgs {
-let k = m.id + "|" + m.role + "|" + m.text
-if seen.insert(k).inserted { out.append(m)}
+var out: [Msg] = []
+for var m in msgs {
+m.text = Self.normalizeText(m.text)
+if m.text.isEmpty && m.mediaPaths.isEmpty { continue }
+// 相邻同角色同账号同文 = 同一条（历史+定稿各一份），只留一条
+if let last = out.last, last.role == m.role, last.accountKey == m.accountKey,
+last.text == m.text, !m.text.isEmpty {
+if out[out.count - 1].mediaPaths.isEmpty { out[out.count - 1].mediaPaths = m.mediaPaths }
+continue
+}
+if out.contains(where: { $0.id == m.id }) { continue }
+out.append(m)
 }
 return out
 }
+static func stableMsgId(_ seed: String) -> String {
+var h1: UInt64 = 1469598103934665603
+for b in seed.utf8 { h1 = (h1 ^ UInt64(b)) &* 1099511628211 }
+return "h\(h1)"
+}
 
-func sendChat(_ a: RelayAccount, text: String, image: Data?) async {
-let sid = appSessionId(a)
-var list = chatMessages[a.id] ?? []
+func sendChat(_ a: RelayAccount, text: String, image: Data?, sessionId: String? = nil) async {
+let sid = sessionId ?? appSessionId(a)
+let listKey = sessionId == nil ? a.id : a.id + "|" + sid
+var list = chatMessages[listKey] ?? []
 list.append(Msg(id: UUID().uuidString, role: "user", text: text,
 accountKey: a.id, sessionId: sid))
-chatMessages[a.id] = list
+chatMessages[listKey] = list
 replying.insert(a.id)
 var body: [String: Any] = ["session_id": sid, "message": text]
 if let image {
@@ -285,61 +348,114 @@ let (code, obj) = await api(a.endpoint, "POST", "/api/accounts/\(a.accountId)/se
 if code != 200 {
 replying.remove(a.id)
 showToast(obj.str("error").isEmpty ? "发送失败，检查中转连接" : obj.str("error"))
+} else {
+pollChat(a, sessionId: sessionId)
+}
+}
+// 秒收兜底：发送后 1.2 秒一轮拉历史，新回复一出现就显示，不等事件流
+private var polling = Set<String>()
+func pollChat(_ a: RelayAccount, sessionId: String? = nil) {
+let key = a.id + "|" + (sessionId ?? "")
+guard !polling.contains(key) else { return }
+polling.insert(key)
+Task {
+defer { polling.remove(key) }
+for _ in 0..<50 {
+try? await Task.sleep(nanoseconds: 1_200_000_000)
+await loadChat(a, sessionId: sessionId)
+if !replying.contains(a.id) { break }
+}
+replying.remove(a.id)
+}
+}
+func pollGroup() {
+guard !polling.contains("group") else { return }
+polling.insert("group")
+Task {
+defer { polling.remove("group") }
+for _ in 0..<50 {
+try? await Task.sleep(nanoseconds: 1_200_000_000)
+await loadGroupMessages()
+if replying.isEmpty { break }
+}
 }
 }
 
 // MARK: 群聊
 func ensureGroup() async {
-// 群建在成员最多的分片（AWS 优先）
+// 每分片各建一个群（成员=该分片全部账号）；成员对不上就新建，
+// 避免旧群只有1个成员、@别的分片账号被派错人
 for ep in Self.endpoints {
 let members = accounts.filter { $0.endpoint == ep.key}
-guard members.count >= 1, tokens[ep.key] != nil else { continue}
+guard !members.isEmpty, tokens[ep.key] != nil else { continue}
+let want = Set(members.map { $0.accountId})
 let (code, obj) = await api(ep.key, "GET", "/api/groups")
-if code == 200, let g = obj.arr("groups").first {
-groupId = g.str("id"); groupEndpoint = ep.key
-await loadGroupMessages()
-return
-}
-if code == 200 {
+guard code == 200 else { continue }
+if let g = obj.arr("groups").first(where: {
+Set($0.arr("members").map { $0.str("account_id")}) == want
+}) {
+groupIdsByEndpoint[ep.key] = g.str("id")
+} else {
 let (c2, o2) = await api(ep.key, "POST", "/api/groups",
 body: ["name": "群聊", "member_account_ids": members.map { $0.accountId}])
 if c2 == 200 || c2 == 201 {
-groupId = o2.dict("group").str("id"); groupEndpoint = ep.key
-return
+groupIdsByEndpoint[ep.key] = o2.dict("group").str("id")
 }
 }
 }
+if let gid = groupIdsByEndpoint["aws"] {
+groupId = gid; groupEndpoint = "aws"
+} else if let first = groupIdsByEndpoint.first {
+groupId = first.value; groupEndpoint = first.key
+}
+await loadGroupMessages()
 }
 func loadGroupMessages() async {
-guard !groupId.isEmpty else { return}
-let (code, obj) = await api(groupEndpoint, "GET", "/api/groups/\(groupId)/messages?limit=100")
-guard code == 200 else { return}
 var msgs: [Msg] = []
+for (ep, gid) in groupIdsByEndpoint {
+let (code, obj) = await api(ep, "GET", "/api/groups/\(gid)/messages?limit=100")
+guard code == 200 else { continue }
 for m in obj.arr("messages") {
 let aid = m.str("account_id")
-let key = accounts.first { $0.accountId == aid}?.id ?? ""
-msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString : m.str("id"),
+let key = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id ?? ""
+msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(ep + "|" + gid + "|" + aid + "|" + String(m.str("text").prefix(80))) : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"), accountKey: key,
 sessionId: m.str("session_id"), mediaPaths: mediaPaths(m)))
 }
-groupMessages = dedupMsgs(msgs)
+}
+// 本地刚发的用户消息保留（服务端落库后去重）
+let local = groupMessages.filter { $0.role == "user" &&
+!msgs.contains { $0.role == "user" && $0.text == $0.text && $0.id == $0.id } }
+groupMessages = dedupMsgs(msgs + local.filter { l in
+!msgs.contains { $0.role == "user" && $0.text == l.text }})
 }
 func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
-guard !groupId.isEmpty else { showToast("群还没建好，先添加账号"); return}
+if groupIdsByEndpoint.isEmpty { await ensureGroup() }
+guard !groupIdsByEndpoint.isEmpty else { showToast("群还没建好，先添加账号"); return}
 groupMessages.append(Msg(id: UUID().uuidString, role: "user", text: text,
 accountKey: "", sessionId: ""))
-var body: [String: Any] = ["message": text]
-if let mention { body["mentions"] = [mention.accountId]; replying.insert(mention.id)}
-else { accounts.filter { $0.endpoint == groupEndpoint}.forEach { replying.insert($0.id)}}
+// @单选只派到该账号所在分片；不@则所有分片并行派发
+let targets = mention.map { [$0]} ?? accounts
+targets.forEach { replying.insert($0.id)}
+var anyOK = false; var lastError = ""
+for ep in Self.endpoints {
+let epTargets = targets.filter { $0.endpoint == ep.key}
+guard !epTargets.isEmpty, let gid = groupIdsByEndpoint[ep.key] else { continue }
+var body: [String: Any] = ["message": text,
+"mentions": epTargets.map { $0.accountId}]
 if let image {
 body["items"] = [["type": "image", "mime_type": "image/jpeg",
 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
 }
-let (code, obj) = await api(groupEndpoint, "POST", "/api/groups/\(groupId)/send", body: body)
-if code != 200 {
+let (code, obj) = await api(ep.key, "POST", "/api/groups/\(gid)/send", body: body)
+if code == 200 { anyOK = true } else { lastError = obj.str("error")}
+}
+if !anyOK {
 replying = []
-showToast(obj.str("error").isEmpty ? "群发失败" : obj.str("error"))
+showToast(lastError.isEmpty ? "群发失败" : lastError)
+} else {
+pollGroup()
 }
 }
 
@@ -416,6 +532,9 @@ _ = await api(a.endpoint, "DELETE",
 showToast("已删除旁聊「\(s.title)」")
 }
 func clearMessages() async {
+for s in sessions { readBaseline[s.id] = (readBaseline[s.id] ?? 0) + s.unread }
+saveBaseline()
+for i in sessions.indices { sessions[i].unread = 0 }
 chatMessages = [:]; groupMessages = []; seenFinal = []
 for ep in Self.endpoints where tokens[ep.key] != nil {
 _ = await api(ep.key, "DELETE", "/api/messages")
@@ -514,7 +633,20 @@ approvals.removeAll { $0.accountKey == accountKey}
 case "account.status":
 Task { await refreshAll()}
 case "sessions.updated":
-Task { await refreshSessions()}
+Task {
+// 先拉历史显示回复（秒收），会话列表后刷新
+if let a = accounts.first(where: { $0.id == accountKey}) {
+await loadChat(a)
+if !sessionId.isEmpty && sessionId != appSessionId(a) {
+await loadChat(a, sessionId: sessionId)
+}
+await loadGroupMessages()
+if replying.contains(accountKey) { replying.remove(accountKey) }
+}
+await refreshSessions()
+}
+case "spaces.updated", "space_build_completed":
+Task { await refreshSpaces() }
 case "task.status":
 let st = payload.str("status")
 if st == "completed" || st == "done" { markTaskDone(accountKey)}
@@ -526,11 +658,17 @@ break
 private func isGroupEvent(_ gid: String) -> Bool {!gid.isEmpty}
 private func appendStream(accountKey: String, sessionId: String, groupId: String, text: String) {
 guard !text.isEmpty else { return}
+// 累计快照型增量：新文已包含旧文就替换，不拼接（防每句两遍）
+func merged(_ old: String, _ new: String) -> String {
+if new.hasPrefix(old) { return new }
+if old.hasSuffix(new) { return old }
+return old + new
+}
 let key = accountKey + "|" + sessionId + "|" + groupId
 if isGroupEvent(groupId) {
 if let mid = streamMsgId[key],
 let i = groupMessages.firstIndex(where: { $0.id == mid}) {
-groupMessages[i].text += text
+groupMessages[i].text = merged(groupMessages[i].text, text)
 } else {
 let m = Msg(id: UUID().uuidString, role: "assistant", text: text,
 accountKey: accountKey, sessionId: sessionId, done: false)
@@ -539,7 +677,7 @@ streamMsgId[key] = m.id; groupMessages.append(m)
 } else {
 var list = chatMessages[accountKey] ?? []
 if let mid = streamMsgId[key], let i = list.firstIndex(where: { $0.id == mid}) {
-list[i].text += text
+list[i].text = merged(list[i].text, text)
 } else {
 let m = Msg(id: UUID().uuidString, role: "assistant", text: text,
 accountKey: accountKey, sessionId: sessionId, done: false)
@@ -549,7 +687,7 @@ chatMessages[accountKey] = list
 }
 }
 private func finishStream(accountKey: String, sessionId: String, groupId: String, payload: [String: Any]) {
-let text = payload.str("text")
+let text = Self.normalizeText(payload.str("text"))
 let mid = payload.str("message_id")
 // 去重：同一 message_id 或同账号同文只收一次
 let fingerprint = mid.isEmpty ? "\(accountKey)|\(sessionId)|\(text)" : mid

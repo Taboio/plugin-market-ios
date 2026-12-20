@@ -89,11 +89,8 @@ struct Orb: View {
         .shadow(color: busy ? Theme.cyan.opacity(0.8)  : .black.opacity(0.4),
                 radius: busy ? 13  : 8, y: 4)
         .scaleEffect(morph ? 1.04  : 0.97)
-        .onAppear {
-            withAnimation(.easeInOut(duration: busy ? 0.8  : 3.5).repeatForever(autoreverses: true)) {
-                morph = true
-            }
-        }
+        .animation(.easeInOut(duration: busy ? 0.8  : 3.5).repeatForever(autoreverses: true), value: morph)
+        .onAppear { morph = true }
     }
 }
 
@@ -119,10 +116,17 @@ func emptyRow(_ s: String) -> some View {
         .frame(maxWidth: .infinity).padding(.vertical, 24)
 }
 
+struct ChatTarget: Identifiable {
+    var account: RelayAccount
+    var sessionId: String?
+    var title: String = ""
+    var id: String { account.id + "|" + (sessionId ?? "main") }
+}
+
 struct RootView: View {
     @EnvironmentObject var store: RelayStore
     @State private var tab = 0
-    @State private var chatAccount: RelayAccount?
+    @State private var chatTarget: ChatTarget?
     private let tabs: [(String, String, String, String)] = [
         ("消息", "全部账号的消息都在这里", "bubble.left.fill", "bg-msg"),
         ("群聊", "多号同时回复，点成员可单 @", "person.2.fill", "bg-group"),
@@ -137,17 +141,19 @@ struct RootView: View {
                 header
                 Group {
                     switch tab {
-                    case 0: MessagesPage(chatAccount: $chatAccount)
+                    case 0: MessagesPage(chatTarget: $chatTarget)
                     case 1: GroupPage()
                     case 2: AccountsPage()
-                    case 3: SpacesPage()
+                    case 3: SpacesPage(chatTarget: $chatTarget)
                     default: MePage()
                     }
                 }
+                .id(tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 tabBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: .bottom)
             if !store.toast.isEmpty {
                 VStack {
                     Spacer()
@@ -155,14 +161,14 @@ struct RootView: View {
                         .padding(.horizontal, 18).padding(.vertical, 11)
                         .background(Color(red: 0.03, green: 0.10, blue: 0.17).opacity(0.9))
                         .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
-                        .padding(.bottom, 118)
+                        .padding(.bottom, 86)
                 }.transition(.opacity)
             }
             if !store.paired { PairView() }
         }
         .preferredColorScheme(.dark)
         .task { await store.start() }
-        .fullScreenCover(item: $chatAccount) { a in ChatPage(account: a) }
+        .fullScreenCover(item: $chatTarget) { t in ChatPage(account: t.account, sessionId: t.sessionId, title: t.title) }
     }
     private var header: some View {
         HStack(alignment: .bottom, spacing: 12) {
@@ -195,7 +201,7 @@ struct RootView: View {
                     .animation(.spring(response: 0.38, dampingFraction: 0.72), value: tab)
                 HStack(spacing: 0) {
                     ForEach(0..<5, id: \.self) { i in
-                        Button { tab = i } label: {
+                        Button { withTransaction(Transaction(animation: nil)) { tab = i } } label: {
                             VStack(spacing: 2) {
                                 Image(systemName: tabs[i].2).font(.system(size: 21))
                                 Text(tabs[i].0).font(.system(size: 11.5, weight: .semibold))
@@ -217,7 +223,7 @@ struct RootView: View {
         }
         .frame(height: 64)
         .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
     }
 }
 
@@ -265,7 +271,7 @@ struct PairView: View {
 
 struct MessagesPage: View {
     @EnvironmentObject var store: RelayStore
-    @Binding var chatAccount: RelayAccount?
+    @Binding var chatTarget: ChatTarget?
     @State private var confirmClear = false
     var body: some View {
         ScrollView {
@@ -295,7 +301,7 @@ struct MessagesPage: View {
     }
     @ViewBuilder private func accountRow(_ i: Int, _ a: RelayAccount) -> some View {
         if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
-        Button { chatAccount = a } label: {
+        Button { chatTarget = ChatTarget(account: a) } label: {
             HStack(spacing: 13) {
                 Orb(seed: i, busy: store.replying.contains(a.id),
                     imageData: store.avatarCache[a.id])
@@ -328,6 +334,12 @@ struct MessagesPage: View {
     }
     @ViewBuilder private func sideRow(_ i: Int, _ s: SessionInfo) -> some View {
         if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
+        Button {
+            store.markRead(s)
+            if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
+                chatTarget = ChatTarget(account: a, sessionId: s.sessionId, title: s.title)
+            }
+        } label: {
         HStack(spacing: 13) {
             Orb(seed: i + 3, size: 42)
             VStack(alignment: .leading, spacing: 3) {
@@ -343,7 +355,10 @@ struct MessagesPage: View {
                     .frame(minWidth: 20, minHeight: 20)
                     .background(Theme.grad).clipShape(Capsule())
             }
-        }.padding(14)
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Theme.faint)
+        }.padding(14).contentShape(Rectangle())
+        }
     }
     private var clearButton: some View {
         Button(role: .destructive) { confirmClear = true } label: {
@@ -421,7 +436,7 @@ struct TypingDots: View {
             ForEach(0..<3, id: \.self) { i in
                 Circle().fill(Theme.cyan).frame(width: 7, height: 7)
                     .offset(y: up ? -5  : 0)
-                    .animation(.easeInOut(duration: 0.5).repeatForever().delay(Double(i) * 0.15), value: up)
+                    .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.15), value: up)
             }
         }.onAppear { up = true }
     }
@@ -549,7 +564,11 @@ struct ChatPage: View {
     @EnvironmentObject var store: RelayStore
     @Environment(\.dismiss) var dismiss
     var account: RelayAccount
+    var sessionId: String? = nil
+    var title: String = ""
     @State private var text = ""
+    @State private var atBottom = true
+    private var listKey: String { sessionId == nil ? account.id : account.id + "|" + sessionId! }
     var body: some View {
         ZStack {
             BgView(name: "bg-chat")
@@ -564,7 +583,7 @@ struct ChatPage: View {
                     Orb(seed: seed, size: 42, busy: store.replying.contains(account.id),
                         imageData: store.avatarCache[account.id])
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(account.displayName).font(.system(size: 17, weight: .bold))
+                        Text(title.isEmpty ? account.displayName : title).font(.system(size: 17, weight: .bold))
                             .foregroundColor(Theme.ink)
                         Text(store.replying.contains(account.id) ? "正在回复…"
                              : (account.online ? "在线 · 中转常驻"  : "连接中…"))
@@ -576,31 +595,41 @@ struct ChatPage: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(store.chatMessages[account.id] ?? []) { m in
+                            ForEach(store.chatMessages[listKey] ?? []) { m in
                                 Bubble(msg: m, account: account).id(m.id)
                             }
                             ForEach(store.approvals.filter { $0.accountKey == account.id }) { c in
                                 ApprovalCardView(card: c)
                             }
+                            Color.clear.frame(height: 1).id("chat-bottom")
+                                .onAppear { atBottom = true }
+                                .onDisappear { atBottom = false }
                         }.padding(.horizontal, 16)
                     }
-                    .onChange(of: store.chatMessages[account.id]?.count) { _, _ in
-                        if let last = store.chatMessages[account.id]?.last {
-                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    .onChange(of: store.chatMessages[listKey]?.last?.id) { _, _ in
+                        // 只在本来就在底部时跟随新消息，不自己滚动打扰看记录
+                        if atBottom {
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                proxy.scrollTo("chat-bottom", anchor: .bottom)
+                            }
                         }
+                    }
+                    .onAppear {
+                        proxy.scrollTo("chat-bottom", anchor: .bottom)
                     }
                 }
                 Composer(text: $text, placeholder: "发消息…") { img in
                     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !t.isEmpty || img != nil else { return }
                     text = ""
-                    Task { await store.sendChat(account, text: t, image: img) }
+                    atBottom = true
+                    Task { await store.sendChat(account, text: t, image: img, sessionId: sessionId) }
                 }
                 .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
             }
         }
         .preferredColorScheme(.dark)
-        .task { await store.loadChat(account) }
+        .task { await store.loadChat(account, sessionId: sessionId) }
     }
     private var seed: Int { store.accounts.firstIndex { $0.id == account.id } ?? 0 }
 }
@@ -608,6 +637,7 @@ struct ChatPage: View {
 struct GroupPage: View {
     @EnvironmentObject var store: RelayStore
     @State private var text = ""
+    @State private var atBottom = true
     @State private var mention: RelayAccount?
     var body: some View {
         VStack(spacing: 0) {
@@ -647,20 +677,26 @@ struct GroupPage: View {
                                 .id(m.id)
                         }
                         ForEach(store.approvals) { c in ApprovalCardView(card: c) }
+                        Color.clear.frame(height: 1).id("group-bottom")
+                            .onAppear { atBottom = true }
+                            .onDisappear { atBottom = false }
                     }.padding(.horizontal, 16)
                 }
-                .onChange(of: store.groupMessages.count) { _, _ in
-                    if let last = store.groupMessages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                .onChange(of: store.groupMessages.last?.id) { _, _ in
+                    if atBottom {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            proxy.scrollTo("group-bottom", anchor: .bottom)
+                        }
                     }
                 }
+                .onAppear { proxy.scrollTo("group-bottom", anchor: .bottom) }
             }
             Composer(text: $text,
                      placeholder: mention == nil ? "发消息，群里都回复；点成员只 @ 一个…"
                                                  : "只 @ \(mention!.displayName) 回复…") { img in
                 let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty || img != nil else { return }
-                text = ""
+                text = ""; atBottom = true
                 Task { await store.sendGroup(text: t, mention: mention, image: img) }
             }
             .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
@@ -814,6 +850,7 @@ struct AddAccountView: View {
 
 struct SpacesPage: View {
     @EnvironmentObject var store: RelayStore
+    @Binding var chatTarget: ChatTarget?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -855,14 +892,26 @@ struct SpacesPage: View {
                         ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
                             if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
                             HStack(spacing: 13) {
-                                Orb(seed: i + 3, size: 42)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(s.title).font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Theme.ink).lineLimit(1)
-                                    Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
-                                        .font(.system(size: 13)).foregroundColor(Theme.muted)
+                                Button {
+                                    store.markRead(s)
+                                    if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
+                                        chatTarget = ChatTarget(account: a, sessionId: s.sessionId, title: s.title)
+                                    }
+                                } label: {
+                                    HStack(spacing: 13) {
+                                        Orb(seed: i + 3, size: 42)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(s.title).font(.system(size: 15, weight: .semibold))
+                                                .foregroundColor(Theme.ink).lineLimit(1)
+                                            Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
+                                                .font(.system(size: 13)).foregroundColor(Theme.muted)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundColor(Theme.faint)
+                                    }.contentShape(Rectangle())
                                 }
-                                Spacer()
                                 deleteBtn { Task { await store.deleteSession(s) } }
                             }.padding(14)
                         }
@@ -872,6 +921,7 @@ struct SpacesPage: View {
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
         .refreshable { await store.refreshAll() }
+        .task { await store.refreshSpaces(); await store.refreshSessions() }
     }
     private func deleteBtn(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
