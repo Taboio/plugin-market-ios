@@ -122,14 +122,14 @@ func start() async {
 guard paired else { return}
 if!started { started = true}
 await refreshAll()
-for ep in Self.endpoints where tokens[ep.key]!= nil { connectWS(ep.key)}
+for ep in Self.endpoints where tokens[ep.key] != nil { connectWS(ep.key)}
 }
 
 func refreshAll() async {
 var all: [RelayAccount] = []
 var label = "未连接"; var ok = false
 for ep in Self.endpoints {
-guard tokens[ep.key]!= nil else { continue}
+guard tokens[ep.key] != nil else { continue}
 let (code, obj) = await api(ep.key, "GET", "/api/accounts")
 if code == 200 {
 if!ok { label = "\(ep.label) · 已连接"; ok = true}
@@ -178,7 +178,7 @@ sessions = out
 
 func refreshSpaces() async {
 var out: [SpaceItem] = []
-for ep in Self.endpoints where tokens[ep.key]!= nil {
+for ep in Self.endpoints where tokens[ep.key] != nil {
 let (code, obj) = await api(ep.key, "GET", "/api/spaces")
 guard code == 200 else { continue}
 for s in obj.arr("spaces") {
@@ -193,7 +193,7 @@ spaces = out
 }
 
 func refreshMemory() async {
-for ep in Self.endpoints where tokens[ep.key]!= nil {
+for ep in Self.endpoints where tokens[ep.key] != nil {
 let (code, obj) = await api(ep.key, "GET", "/api/memory")
 if code == 200 {
 let m = obj.dict("memory")
@@ -204,7 +204,7 @@ return
 }
 
 func saveMemory() async {
-for ep in Self.endpoints where tokens[ep.key]!= nil {
+for ep in Self.endpoints where tokens[ep.key] != nil {
 _ = await api(ep.key, "PUT", "/api/memory",
 body: ["enabled": memoryEnabled, "text": memoryText])
 }
@@ -293,7 +293,7 @@ func ensureGroup() async {
 // 群建在成员最多的分片（AWS 优先）
 for ep in Self.endpoints {
 let members = accounts.filter { $0.endpoint == ep.key}
-guard members.count >= 1, tokens[ep.key]!= nil else { continue}
+guard members.count >= 1, tokens[ep.key] != nil else { continue}
 let (code, obj) = await api(ep.key, "GET", "/api/groups")
 if code == 200, let g = obj.arr("groups").first {
 groupId = g.str("id"); groupEndpoint = ep.key
@@ -345,7 +345,7 @@ showToast(obj.str("error").isEmpty? "群发失败": obj.str("error"))
 
 // MARK: 账号添加（邮箱验证码）
 func addAccount(email: String) async -> (accountId: String, endpoint: String, error: String) {
-for ep in Self.endpoints where tokens[ep.key]!= nil {
+for ep in Self.endpoints where tokens[ep.key] != nil {
 let (c1, o1) = await api(ep.key, "POST", "/api/accounts",
 body: ["email": email, "name": ""])
 guard c1 == 200 || c1 == 201 else { continue}
@@ -417,7 +417,7 @@ showToast("已删除旁聊「\(s.title)」")
 }
 func clearMessages() async {
 chatMessages = [:]; groupMessages = []; seenFinal = []
-for ep in Self.endpoints where tokens[ep.key]!= nil {
+for ep in Self.endpoints where tokens[ep.key] != nil {
 _ = await api(ep.key, "DELETE", "/api/messages")
 }
 showToast("消息已清理")
