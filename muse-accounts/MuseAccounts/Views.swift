@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 import PhotosUI
 import UIKit
+import AVKit
+import AVFoundation
 
 // UI 照二版预览（深色青蓝液态玻璃）：五栏、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
 enum Theme {
@@ -145,11 +147,11 @@ struct RootView: View {
                     default: MePage()
                     }
                 }
-                .id(tab)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 tabBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea(.container, edges: .bottom)
                         if !store.toast.isEmpty {
                 VStack {
                     Spacer()
@@ -157,7 +159,7 @@ struct RootView: View {
                         .padding(.horizontal, 18).padding(.vertical, 11)
                         .background(Theme.chip)
                         .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
-                        .padding(.bottom, 86)
+                        .padding(.bottom, 92)
                 }.transition(.opacity)
             }
             if store.paired, let card = store.approvals.first(where: { $0.id != hiddenApprovalId }) {
@@ -236,7 +238,7 @@ struct RootView: View {
         }
         .frame(height: 64)
         .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .padding(.bottom, 16)
     }
 }
 
@@ -297,6 +299,7 @@ struct MessagesPage: View {
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
         .refreshable { await store.refreshAll() }
+        .task { await store.refreshSessions() }
         .confirmationDialog("清理全部消息？", isPresented: $confirmClear) {
             Button("清理", role: .destructive) { Task { await store.clearMessages() } }
             Button("取消", role: .cancel) {}
@@ -458,11 +461,41 @@ struct MediaImage: View {
     var accountKey: String
     var path: String
     @State private var full = false
+    @State private var player: AVPlayer?
+    private var isVideo: Bool {
+        let l = path.lowercased()
+        return l.contains(".mp4") || l.contains(".mov") || l.contains(".m4v")
+    }
     var body: some View {
         Group {
-            if let d = store.mediaCache[accountKey + "|" + path], let ui = UIImage(data: d) {
-                Image(uiImage: ui).resizable().scaledToFit()
-                    .frame(maxWidth: 260, maxHeight: 320)
+            if isVideo {
+                if let player {
+                    VideoPlayer(player: player)
+                        .frame(width: 260, height: 170)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .overlay(alignment: .topTrailing) {
+                            Button { full = true } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 13, weight: .bold)).foregroundColor(.white)
+                                    .frame(width: 32, height: 32)
+                                    .background(Color.black.opacity(0.45)).clipShape(Circle())
+                            }.padding(8)
+                        }
+                        .fullScreenCover(isPresented: $full) {
+                            ZStack {
+                                Color.black.ignoresSafeArea()
+                                VideoPlayer(player: player).ignoresSafeArea()
+                            }
+                        }
+                } else {
+                    placeholder("视频加载中…")
+                }
+            } else if let d = store.mediaCache[accountKey + "|" + path], let ui = UIImage(data: d) {
+                let ratio = max(ui.size.width, 1) / max(ui.size.height, 1)
+                let w = min(260, 320 * ratio)
+                let h = w / ratio
+                Image(uiImage: ui).resizable().aspectRatio(contentMode: .fit)
+                    .frame(width: w, height: h)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                     .onTapGesture { full = true }
                     .fullScreenCover(isPresented: $full) {
@@ -472,16 +505,28 @@ struct MediaImage: View {
                         }.onTapGesture { full = false }
                     }
             } else {
-                HStack(spacing: 8) {
-                    ProgressView().tint(Theme.cyan)
-                    Text("图片加载中…").font(.system(size: 13)).foregroundColor(Theme.muted)
-                }
-                .padding(14)
-                .background(Theme.chip)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
+                placeholder("图片加载中…")
             }
         }
-        .task { await store.loadMedia(accountKey: accountKey, path: path) }
+        .task {
+            if isVideo {
+                if player == nil, let item = store.mediaPlayerItem(accountKey: accountKey, path: path) {
+                    player = AVPlayer(playerItem: item)
+                }
+            } else {
+                await store.loadMedia(accountKey: accountKey, path: path)
+            }
+        }
+        .onDisappear { player?.pause() }
+    }
+    private func placeholder(_ t: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().tint(Theme.cyan)
+            Text(t).font(.system(size: 13)).foregroundColor(Theme.muted)
+        }
+        .frame(width: 240, height: 160)
+        .background(Theme.chip)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
     }
 }
 
@@ -617,6 +662,14 @@ struct ChatPage: View {
                         }.padding(.horizontal, 16)
                     }
                     .onChange(of: store.chatMessages[listKey]?.count) { _, _ in
+                        let last = store.chatMessages[listKey]?.last
+                        guard atBottom || last?.role == "user" else { return }
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("chat-bottom", anchor: .bottom)
+                        }
+                    }
+                    .onChange(of: store.chatMessages[listKey]?.last?.text) { _, _ in
+                        guard atBottom else { return }
                         DispatchQueue.main.async {
                             proxy.scrollTo("chat-bottom", anchor: .bottom)
                         }
@@ -632,8 +685,9 @@ struct ChatPage: View {
                     atBottom = true
                     Task { await store.sendChat(account, text: t, image: img, sessionId: sessionId) }
                 }
-                .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
+                .padding(.horizontal, 14).padding(.bottom, 16).padding(.top, 4)
             }
+            .ignoresSafeArea(.container, edges: .bottom)
         }
         .preferredColorScheme(Theme.scheme)
         .task { await store.loadChat(account, sessionId: sessionId) }
@@ -690,6 +744,13 @@ struct GroupPage: View {
                     }.padding(.horizontal, 16)
                 }
                 .onChange(of: store.groupMessages.count) { _, _ in
+                    guard atBottom || store.groupMessages.last?.role == "user" else { return }
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("group-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: store.groupMessages.last?.text) { _, _ in
+                    guard atBottom else { return }
                     DispatchQueue.main.async {
                         proxy.scrollTo("group-bottom", anchor: .bottom)
                     }
@@ -856,6 +917,7 @@ struct AddAccountView: View {
 struct SpacesPage: View {
     @EnvironmentObject var store: RelayStore
     @Binding var chatTarget: ChatTarget?
+    @State private var selectedSpace: SpaceItem?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -865,6 +927,8 @@ struct SpacesPage: View {
                         ForEach(Array(store.spaces.enumerated()), id: \.element.id) { i, s in
                             if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
                             HStack(spacing: 13) {
+                              Button { selectedSpace = s } label: {
+                                HStack(spacing: 13) {
                                 ZStack {
                                     LinearGradient(colors: [Theme.cyan.opacity(0.35), Theme.blue.opacity(0.25)],
                                                    startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -884,6 +948,11 @@ struct SpacesPage: View {
                                     }
                                 }
                                 Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(Theme.faint)
+                                }.contentShape(Rectangle())
+                              }
                                 deleteBtn { Task { await store.deleteSpace(s) } }
                             }.padding(14)
                         }
@@ -927,6 +996,16 @@ struct SpacesPage: View {
         }
         .refreshable { await store.refreshAll() }
         .task { await store.refreshSpaces(); await store.refreshSessions() }
+        .sheet(item: $selectedSpace) { s in
+            SpaceDetailView(space: s) {
+                if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
+                    selectedSpace = nil
+                    chatTarget = ChatTarget(account: a,
+                                            sessionId: s.sessionId.isEmpty ? nil : s.sessionId,
+                                            title: s.name)
+                }
+            }
+        }
     }
     private func deleteBtn(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -934,6 +1013,75 @@ struct SpacesPage: View {
                 .frame(width: 40, height: 40)
                 .background(Theme.danger.opacity(0.12)).clipShape(Circle())
         }
+    }
+}
+
+struct SpaceDetailView: View {
+    @EnvironmentObject var store: RelayStore
+    @Environment(\.dismiss) var dismiss
+    var space: SpaceItem
+    var onOpenChat: () -> Void
+    var body: some View {
+        ZStack {
+            BgView(name: "bg-spaces")
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    ZStack {
+                        LinearGradient(colors: [Theme.cyan.opacity(0.35), Theme.blue.opacity(0.25)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 30)).foregroundColor(Theme.cyan)
+                    }.frame(width: 64, height: 64)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(space.name.isEmpty ? "空间" : space.name)
+                            .font(.system(size: 22, weight: .heavy)).foregroundColor(Theme.ink)
+                        Text(space.desc.isEmpty ? "已建好" : space.desc)
+                            .font(.system(size: 14)).foregroundColor(Theme.muted)
+                    }
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Theme.ink).frame(width: 38, height: 38)
+                            .background(Theme.chip).clipShape(Circle())
+                    }
+                }
+                GlassCard {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("所属账号：\(accountName)").foregroundColor(Theme.ink)
+                        Text("状态：\(space.status.isEmpty ? "已建好" : space.status)")
+                            .foregroundColor(Theme.muted)
+                        if !space.assetId.isEmpty {
+                            Text("空间编号：\(String(space.assetId.suffix(12)))")
+                                .font(.system(size: 13)).foregroundColor(Theme.faint)
+                        }
+                    }.font(.system(size: 15)).padding(16)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let url = URL(string: space.url), space.url.hasPrefix("http") {
+                    Link(destination: url) {
+                        Text("打开空间").font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white).frame(maxWidth: .infinity)
+                            .padding(.vertical, 15).background(Theme.grad).clipShape(Capsule())
+                    }
+                }
+                Button { onOpenChat() } label: {
+                    Text("打开所在旁聊").font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(space.url.hasPrefix("http") ? Theme.ink : .white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 15)
+                        .background(space.url.hasPrefix("http")
+                            ? AnyShapeStyle(Theme.chip) : AnyShapeStyle(Theme.grad))
+                        .clipShape(Capsule())
+                }
+                Text("空间本体在官方 Muse 里打开；这里可进它所在的旁聊继续改。")
+                    .font(.system(size: 13)).foregroundColor(Theme.faint)
+                Spacer()
+            }.padding(20)
+        }
+        .preferredColorScheme(Theme.scheme)
+    }
+    private var accountName: String {
+        store.accounts.first { $0.id == space.accountKey }?.displayName ?? "未知账号"
     }
 }
 
@@ -1081,6 +1229,8 @@ struct MePage: View {
                 sectionTitle("设置")
                 GlassCard {
                     VStack(spacing: 0) {
+                        settingRow("刷新率", "自适应屏幕最高 \(UIScreen.main.maximumFramesPerSecond)Hz")
+                        Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         settingRow("通知", "批准卡、回复完成第一时间提醒")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         VStack(alignment: .leading, spacing: 12) {
@@ -1116,7 +1266,7 @@ struct MePage: View {
                         }.padding(15)
                     }
                 }
-                Text("叠号Muse 2.0 · AWS 中转主力，CF 兜底")
+                Text("叠号Muse 2.2 · AWS 中转主力，CF 兜底")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
                     .frame(maxWidth: .infinity).padding(.top, 18)
             }

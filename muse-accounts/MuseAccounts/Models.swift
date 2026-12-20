@@ -110,4 +110,9 @@ struct SpaceItem: Identifiable, Equatable {
     var name: String
     var desc: String
     var endpoint: String
+    var url: String = ""
+    var assetId: String = ""
+    var accountKey: String = ""
+    var sessionId: String = ""
+    var status: String = ""
 }

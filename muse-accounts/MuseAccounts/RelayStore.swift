@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AVFoundation
 
 // 中转客户端：AWS 主力（relay-aws.xiaomu.cyou），CF 兜底。
 // App 不直连 Muse、不存 Muse 密码；账号常驻在中转，断线由中转重连。
@@ -129,6 +130,17 @@ for ep in Self.endpoints where tokens[ep.key] != nil { connectWS(ep.key)}
 if started { return }
 started = true
 await refreshAll()
+// 消息/旁聊同步：每 6 秒刷会话列表，每 30 秒刷空间（不扫描，省流量）
+Task { [weak self] in
+var tick = 0
+while let self, !Task.isCancelled {
+try? await Task.sleep(nanoseconds: 6_000_000_000)
+guard self.paired else { continue }
+tick += 1
+await self.refreshSessions()
+if tick % 5 == 0 { await self.refreshSpaces(scan: false) }
+}
+}
 }
 
 func refreshAll() async {
@@ -167,6 +179,7 @@ accountAliases[a.id] = v.id
 }
 relayLabel = label; relayOK = ok
 await refreshSessions()
+for a in accounts { await loadChat(a, markRead: false) }
 await refreshSpaces()
 await refreshMemory()
 await ensureGroup()
@@ -174,7 +187,11 @@ await refreshApprovals()
 for a in accounts { await loadAvatar(a)}
 }
 
+private var refreshingSessions = false
 func refreshSessions() async {
+if refreshingSessions { return }
+refreshingSessions = true
+defer { refreshingSessions = false }
 var out: [SessionInfo] = []
 for a in accounts {
 let (code, obj) = await api(a.endpoint, "GET", "/api/accounts/\(a.accountId)/sessions")
@@ -205,20 +222,29 @@ readBaseline[s.id] = cur
 saveBaseline()
 if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].unread = 0 }
 }
-func refreshSpaces() async {
+func refreshSpaces(scan: Bool = true) async {
 var out: [SpaceItem] = []
 for ep in Self.endpoints where tokens[ep.key] != nil {
-let (code, obj) = await api(ep.key, "GET", "/api/spaces?scan=1")
+let (code, obj) = await api(ep.key, "GET", scan ? "/api/spaces?scan=1" : "/api/spaces")
 guard code == 200 else { continue}
 for s in obj.arr("spaces") {
 let sid = s.str("id", "slug", "asset_id"); if sid.isEmpty { continue}
 let key = "\(ep.key)|\(sid)"
 if hiddenSpaces.contains(key) { continue}
 let aid = s.str("account_id")
-let aname = accounts.first { $0.endpoint == ep.key && $0.accountId == aid }?.displayName ?? ""
+let acct = accounts.first { $0.endpoint == ep.key && $0.accountId == aid }
+let aname = acct?.displayName ?? ""
 let sdesc = s.str("summary", "desc")
-out.append(SpaceItem(id: key, name: s.str("name", "title"),
-desc: sdesc.isEmpty ? aname : sdesc, endpoint: ep.key))
+let sname = s.str("name", "title")
+let asset = s.str("asset_id", "slug")
+let dedupKey = "\(ep.key)|\(aid)|\(asset.isEmpty ? sid : asset)"
+if hiddenSpaces.contains(dedupKey) || out.contains(where: { $0.id == dedupKey }) { continue }
+out.append(SpaceItem(id: dedupKey,
+name: sname.isEmpty ? (aname.isEmpty ? "空间" : "\(aname) 的空间") : sname,
+desc: sdesc.isEmpty ? "已建好 · 点开查看" : sdesc, endpoint: ep.key,
+url: s.str("url", "href", "link"), assetId: asset,
+accountKey: acct?.id ?? "", sessionId: s.str("session_id"),
+status: s.str("status")))
 }
 }
 if !out.isEmpty || spaces.isEmpty { spaces = out }
@@ -261,7 +287,18 @@ func loadAvatar(_ a: RelayAccount) async {
 guard !a.avatarRelayPath.isEmpty, avatarCache[a.id] == nil else { return}
 if let d = await apiData(a.endpoint, a.avatarRelayPath) { avatarCache[a.id] = d}
 }
+func mediaPlayerItem(accountKey: String, path: String) -> AVPlayerItem? {
+guard let a = accounts.first(where: { $0.id == accountKey }),
+let token = tokens[a.endpoint] else { return nil }
+let full = path.hasPrefix("/") ? path : "/api/accounts/\(a.accountId)/media?url=\(path.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed) ?? path)"
+guard let url = URL(string: base(a.endpoint) + full) else { return nil }
+let asset = AVURLAsset(url: url, options: [
+"AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer \(token)"]])
+return AVPlayerItem(asset: asset)
+}
 func loadMedia(accountKey: String, path: String) async {
+let lower = path.lowercased()
+if lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".m4v") { return }
 let key = accountKey + "|" + path
 guard mediaCache[key] == nil,
 let a = accounts.first(where: { $0.id == accountKey}) else { return}
@@ -277,17 +314,21 @@ let s = UUID().uuidString
 UserDefaults.standard.set(s, forKey: k)
 return s
 }
-func loadChat(_ a: RelayAccount, sessionId: String? = nil) async {
+func loadChat(_ a: RelayAccount, sessionId: String? = nil, markRead shouldMark: Bool = true) async {
 let sid = sessionId ?? appSessionId(a)
-if let s = sessions.first(where: { $0.accountKey == a.id && $0.sessionId == sid }) { markRead(s) }
+if shouldMark, let s = sessions.first(where: { $0.accountKey == a.id && $0.sessionId == sid }) { markRead(s) }
 let listKey = sessionId == nil ? a.id : a.id + "|" + sid
 let (code, obj) = await api(a.endpoint, "GET",
 "/api/accounts/\(a.accountId)/history?session_id=\(sid)&limit=50")
 guard code == 200 else { return}
 var msgs: [Msg] = []
-for (idx, m) in obj.arr("messages").enumerated() {
+var occurrence: [String: Int] = [:]
+for m in obj.arr("messages") {
 let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty { continue}
-msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(listKey + "|\(idx)|" + m.str("role") + "|" + String(text.prefix(80))) : m.str("id"),
+let seedBase = listKey + "|" + m.str("role") + "|" + Self.normalizeText(text)
++ "|" + mediaPaths(m).map { ($0 as NSString).lastPathComponent }.joined(separator: ",")
+let occ = occurrence[seedBase, default: 0]; occurrence[seedBase] = occ + 1
+msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(seedBase + "|\(occ)") : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: text, accountKey: a.id, sessionId: sid,
 mediaPaths: mediaPaths(m)))
@@ -295,8 +336,14 @@ mediaPaths: mediaPaths(m)))
 let cleaned = dedupMsgs(msgs)
 // 历史还没收录的本地消息（刚发的/流式中）保留，避免闪没和跳动
 let local = (chatMessages[listKey] ?? []).filter { l in
-!cleaned.contains { $0.role == l.role && $0.text == l.text } }
-chatMessages[listKey] = dedupMsgs(cleaned + local.filter { !$0.done || $0.role == "user" || Date().timeIntervalSince($0.time) < 180 })
+let lt = Self.normalizeText(l.text)
+return !cleaned.contains { c in
+c.id == l.id || (c.role == l.role && Self.normalizeText(c.text) == lt
+&& (!lt.isEmpty || !Set(c.mediaPaths.map { ($0 as NSString).lastPathComponent })
+.isDisjoint(with: l.mediaPaths.map { ($0 as NSString).lastPathComponent })))
+}
+}
+chatMessages[listKey] = dedupMsgs(cleaned + local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 })
 }
 private func mediaPaths(_ m: [String: Any]) -> [String] {
 var out: [String] = []
@@ -402,14 +449,18 @@ func pollChat(_ a: RelayAccount, sessionId: String? = nil) {
 let key = a.id + "|" + (sessionId ?? "")
 guard !polling.contains(key) else { return }
 polling.insert(key)
+let listKey = sessionId == nil ? a.id : a.id + "|" + sessionId!
+let beforeCount = (chatMessages[listKey] ?? []).filter { $0.role == "assistant" && $0.done }.count
 Task {
 defer { polling.remove(key) }
 for _ in 0..<50 {
 try? await Task.sleep(nanoseconds: 1_200_000_000)
 await loadChat(a, sessionId: sessionId)
-if !replying.contains(a.id) { break }
+let nowCount = (chatMessages[listKey] ?? []).filter { $0.role == "assistant" && $0.done }.count
+if nowCount > beforeCount || !replying.contains(a.id) { break }
 }
 replying.remove(a.id)
+await refreshSessions()
 }
 }
 func pollGroup() {
@@ -681,15 +732,14 @@ case "account.status":
 Task { await refreshAll()}
 case "sessions.updated":
 Task {
-// 先拉历史显示回复（秒收），会话列表后刷新
+await refreshSessions()
 if let a = accounts.first(where: { $0.id == accountKey}) {
-await loadChat(a)
 if !sessionId.isEmpty && sessionId != appSessionId(a) {
-await loadChat(a, sessionId: sessionId)
+await loadChat(a, sessionId: sessionId, markRead: false)
 }
+await loadChat(a, markRead: false)
 await loadGroupMessages()
 }
-await refreshSessions()
 }
 case "spaces.updated", "space_build_completed":
 Task { await refreshSpaces() }
@@ -702,6 +752,12 @@ break
 }
 
 private func isGroupEvent(_ gid: String) -> Bool {!gid.isEmpty}
+func chatListKey(accountKey: String, sessionId: String) -> String {
+if sessionId.isEmpty { return accountKey }
+if let a = accounts.first(where: { $0.id == accountKey }),
+sessionId == appSessionId(a) { return accountKey }
+return accountKey + "|" + sessionId
+}
 private func appendStream(accountKey: String, sessionId: String, groupId: String, text: String) {
 guard !text.isEmpty else { return}
 // 累计快照型增量：新文已包含旧文就替换，不拼接（防每句两遍）
@@ -721,7 +777,8 @@ accountKey: accountKey, sessionId: sessionId, done: false)
 streamMsgId[key] = m.id; groupMessages.append(m)
 }
 } else {
-var list = chatMessages[accountKey] ?? []
+let lk = chatListKey(accountKey: accountKey, sessionId: sessionId)
+var list = chatMessages[lk] ?? []
 if let mid = streamMsgId[key], let i = list.firstIndex(where: { $0.id == mid}) {
 list[i].text = merged(list[i].text, text)
 } else {
@@ -729,7 +786,7 @@ let m = Msg(id: UUID().uuidString, role: "assistant", text: text,
 accountKey: accountKey, sessionId: sessionId, done: false)
 streamMsgId[key] = m.id; list.append(m)
 }
-chatMessages[accountKey] = list
+chatMessages[lk] = list
 }
 }
 private func finishStream(accountKey: String, sessionId: String, groupId: String, payload: [String: Any]) {
@@ -745,7 +802,7 @@ if seenFinal.contains(fingerprint) {
 if isGroupEvent(groupId) {
 if let streamId { groupMessages.removeAll { $0.id == streamId}}
 } else if let streamId {
-chatMessages[accountKey]?.removeAll { $0.id == streamId}
+chatMessages[chatListKey(accountKey: accountKey, sessionId: sessionId)]?.removeAll { $0.id == streamId}
 }
 return
 }
@@ -763,7 +820,8 @@ sessionId: sessionId, mediaPaths: media))
 }
 groupMessages = dedupMsgs(groupMessages)
 } else {
-var list = chatMessages[accountKey] ?? []
+let lk = chatListKey(accountKey: accountKey, sessionId: sessionId)
+var list = chatMessages[lk] ?? []
 if let streamId, let i = list.firstIndex(where: { $0.id == streamId}) {
 if !text.isEmpty { list[i].text = text}
 list[i].done = true
@@ -773,7 +831,7 @@ list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
 sessionId: sessionId, mediaPaths: media))
 }
-chatMessages[accountKey] = dedupMsgs(list)
+chatMessages[lk] = dedupMsgs(list)
 }
 }
 private func attachMedia(accountKey: String, sessionId: String, groupId: String, path: String) {
@@ -783,10 +841,13 @@ if !groupMessages[i].mediaPaths.contains(path) {
 groupMessages[i].mediaPaths.append(path)
 }
 }
-} else if var list = chatMessages[accountKey],
+} else {
+let lk = chatListKey(accountKey: accountKey, sessionId: sessionId)
+if var list = chatMessages[lk],
 let i = list.lastIndex(where: { $0.role == "assistant"}) {
 if !list[i].mediaPaths.contains(path) { list[i].mediaPaths.append(path)}
-chatMessages[accountKey] = list
+chatMessages[lk] = list
+}
 }
 Task { await loadMedia(accountKey: accountKey, path: path)}
 }
