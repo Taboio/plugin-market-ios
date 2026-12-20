@@ -230,6 +230,7 @@ final class HatchConnection {
     private var assemblies: [Int64: (total: Int, parts: [Int: Data])] = [:]
     private var sendTail: Task<Void, Never>?   // 发送串行队列：加密 nonce 必须与上网顺序一致
     private(set) var connected = false
+    private(set) var lastReceiveAt = Date()
     var onDisconnect: (() -> Void)?
 
     init(proxy: ProxyConfig, log: @escaping LogFn) { self.proxy = proxy; self.log = log }
@@ -249,7 +250,24 @@ final class HatchConnection {
         t.resume()
         let hs = NoiseHandshake(); handshake = hs
         try await t.send(.data(hs.writeMessage1()))
-        let msg2 = try await receiveData(t)
+        // 握手超时：半死连接上 receive 会无限挂，连接状态永远「连接中」
+        let msg2: Data
+        do {
+            msg2 = try await withThrowingTaskGroup(of: Data.self) { group in
+                group.addTask { try await self.receiveData(t) }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 15_000_000_000)
+                    throw NSError(domain: "Muse", code: 6,
+                                  userInfo: [NSLocalizedDescriptionKey: "握手超时，自动重连"])
+                }
+                let first = try await group.next() ?? Data()
+                group.cancelAll()
+                return first
+            }
+        } catch {
+            t.cancel(with: .abnormalClosure, reason: nil)
+            throw error
+        }
         guard hs.readMessage2(msg2) else {
             throw NSError(domain: "Muse", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Noise 握手第2步失败，令牌可能过期，点重连。"])
@@ -257,6 +275,7 @@ final class HatchConnection {
         try await t.send(.data(hs.writeMessage3()))
         sendCipher = hs.sendCipher; recvCipher = hs.recvCipher
         connected = true
+        lastReceiveAt = Date()
         log("Noise 握手完成，隧道已通")
         Task { await self.receiveLoop(t) }
     }
@@ -271,9 +290,10 @@ final class HatchConnection {
     }
 
     private func receiveLoop(_ t: URLSessionWebSocketTask) async {
-        while connected {
+        while connected, task === t {
             do {
                 let data = try await receiveData(t)
+                lastReceiveAt = Date()
                 guard let plain = recvCipher?.decrypt(ad: Data(), ciphertext: data) else {
                     // nonce 已错位，后续帧也解不开：立即断开走自动重连，别假活
                     let e = NSError(domain: "Muse", code: 5,
@@ -286,7 +306,8 @@ final class HatchConnection {
                 }
                 handleTransportFrame(plain)
             } catch {
-                if connected {
+                // 旧连接的收尾不能误杀已经换上的新连接
+                if connected, task === t {
                     connected = false
                     log("连接断开：\(error.localizedDescription)")
                     failAll(error)
@@ -383,9 +404,10 @@ final class HatchConnection {
         try await work.value
     }
 
-    // 普通请求：等完整响应
+    // 普通请求：等完整响应。必须有超时：服务端不回的请求会永久挂住，
+    // 占着发送队列后面的心跳/历史/图片全堵死，看起来像连接死了。
     func call(verb: String, path: String, body: [String: Any]? = nil,
-              service: Int = 0) async throws -> RPCResponse {
+              service: Int = 0, timeout: Double = 30) async throws -> RPCResponse {
         lock.lock(); let sid = nextStream; nextStream += 1; lock.unlock()
         let frame = Frame.request(streamId: sid, verb: verb, path: path,
                                   body: body.map(jsonData) ?? Data())
@@ -399,6 +421,13 @@ final class HatchConnection {
                     self.lock.lock(); let p = self.pending.removeValue(forKey: sid); self.lock.unlock()
                     p?.cont.resume(throwing: error)
                 }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self.lock.lock(); let p = self.pending.removeValue(forKey: sid); self.lock.unlock()
+                p?.cont.resume(throwing: NSError(
+                    domain: "Muse", code: 7,
+                    userInfo: [NSLocalizedDescriptionKey: "请求超时 \(path)"]))
             }
         }
     }
@@ -419,14 +448,51 @@ final class HatchConnection {
                     f?.resume(throwing: error)
                 }
             }
+            // 订阅流可能先来 body chunk、首帧迟迟不来：等满 12 秒连接还活着
+            // 就当订阅已就绪，别让 connectOnce/waitReady 永久挂住。
+            Task {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                self.lock.lock(); let f = self.firstResponse.removeValue(forKey: sid); self.lock.unlock()
+                if let f {
+                    if self.connected { f.resume(returning: 200) }
+                    else {
+                        f.resume(throwing: NSError(
+                            domain: "Muse", code: 8,
+                            userInfo: [NSLocalizedDescriptionKey: "订阅超时，自动重连"]))
+                    }
+                }
+            }
         }
     }
 
-    func ping() async { _ = try? await call(verb: "POST", path: "/api/ping", body: [:]) }
+    // WebSocket 协议层 ping：不占 Noise 发送队列、不依赖未知 RPC 路径。
+    // 旧版拿 POST /api/ping 当心跳，该路径未钉死，不回就会误判假死断连。
+    func wsPing() async -> Bool {
+        guard connected, let task else { return false }
+        return await withCheckedContinuation { cont in
+            var resumed = false
+            let lock = NSLock()
+            func once(_ v: Bool) {
+                lock.lock(); defer { lock.unlock() }
+                if !resumed { resumed = true; cont.resume(returning: v) }
+            }
+            task.sendPing { error in once(error == nil) }
+            Task {
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                once(false)
+            }
+        }
+    }
 
     func disconnect() {
         connected = false
-        task?.cancel(with: .normalClosure, reason: nil)
-        task = nil
+        let t = task; task = nil
+        t?.cancel(with: .normalClosure, reason: nil)
+        lock.lock()
+        assemblies = [:]
+        sendTail = nil
+        lock.unlock()
+        failAll(NSError(domain: "Muse", code: 9,
+                        userInfo: [NSLocalizedDescriptionKey: "连接已断开，自动重连"]))
     }
 }

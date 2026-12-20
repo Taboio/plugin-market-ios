@@ -29,6 +29,7 @@ struct AmbientBackground: View, Equatable {   // Equatable：增量刷屏时背�
 struct RootView: View {
     @EnvironmentObject var store: Store
     @State private var tab = 0
+    @State private var keyboardUp = false
     var body: some View {
         ZStack {
             AmbientBackground()
@@ -38,26 +39,32 @@ struct RootView: View {
             case 2: AccountsTab()
             default: MeTab()
             }
-        }
-        // Tab 贴最底：不用 safeAreaInset（会被 Home 条安全区顶起约 34pt），
-        // 改 overlay + 忽略底部安全区，底边离屏底 8pt
-        .overlay(alignment: .bottom) {
-            HStack(spacing: 4) {
-                tabItem(0, "消息", "message.fill")
-                tabItem(1, "群聊", "person.2.fill")
-                tabItem(2, "账号", "person.crop.circle.fill")
-                tabItem(3, "我的", "gearshape.fill")
+            // Tab 贴最底：VStack+Spacer 顶到忽略安全区后的屏底，底边离屏底 6pt，
+            // 只留 Home 条最小间隙（overlay 对齐会被安全区顶起约 34pt）
+            if !keyboardUp {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 4) {
+                        tabItem(0, "消息", "message.fill")
+                        tabItem(1, "群聊", "person.2.fill")
+                        tabItem(2, "账号", "person.crop.circle.fill")
+                        tabItem(3, "我的", "gearshape.fill")
+                    }
+                    .padding(6)
+                    .frame(maxWidth: 430)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
             }
-            .padding(6)
-            .frame(maxWidth: 430)
-            .background(.regularMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.08), radius: 8, y: 2)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            .ignoresSafeArea(.container, edges: .bottom)
         }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
     }
     private func tabItem(_ i: Int, _ title: String, _ icon: String) -> some View {
         Button { withTransaction(Transaction(animation: nil)) { tab = i } } label: {
@@ -177,17 +184,43 @@ struct BubbleView: View {
         Self.imageCache.setObject(img, forKey: key)
         return img
     }
+    @State private var showFull = false
+    // 显示层再剥一次注入前缀，任何来源的用户气泡都不露共享记忆/群聊互通段
+    private var displayText: String {
+        msg.role == "user" ? AccountRuntime.stripInjected(msg.text) : msg.text
+    }
     var body: some View {
         VStack(alignment: msg.role == "user" ? .trailing : .leading, spacing: 6) {
             if let img = cachedImage {
                 Image(uiImage: img).resizable().scaledToFit()
-                    .frame(maxWidth: 240).clipShape(RoundedRectangle(cornerRadius: 16))
+                    .frame(maxWidth: 260, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .onTapGesture { showFull = true }
+                    .fullScreenCover(isPresented: $showFull) {
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            Image(uiImage: img).resizable().scaledToFit()
+                            VStack {
+                                HStack {
+                                    Spacer()
+                                    Button { showFull = false } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 30))
+                                            .foregroundStyle(.white.opacity(0.85))
+                                    }
+                                    .padding()
+                                }
+                                Spacer()
+                            }
+                        }
+                        .onTapGesture { showFull = false }
+                    }
             }
             if let data = msg.fileData, !msg.fileName.isEmpty {
                 FileChip(name: msg.fileName, data: data, mine: msg.role == "user")
             }
-            if !msg.text.isEmpty {
-                Text(msg.text)
+            if !displayText.isEmpty {
+                Text(displayText)
                     .font(.body)
                     .foregroundStyle(msg.role == "user" ? Color.white
                                      : msg.role == "system" ? Color.secondary : Color.primary)
@@ -240,6 +273,7 @@ struct FileChip: View {
 struct Composer: View {
     @Binding var text: String
     var sending: Bool
+    var placeholder: String = "发消息…"
     var onSend: (Data?, String?, Data?) -> Void
     @State private var photo: PhotosPickerItem?
     @State private var imageData: Data?
@@ -287,7 +321,7 @@ struct Composer: View {
                         imageData = img.jpegData(compressionQuality: 0.8)
                     }
                 }
-                TextField("发消息…", text: $text, axis: .vertical)
+                TextField(placeholder, text: $text, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Color(.systemBackground).opacity(0.55),
@@ -559,7 +593,7 @@ struct ChatView: View {
                 Task { await runtime.send(sessionId: activeSessionId, text: t, image: img,
                                           fileName: fn, fileData: fd, wireText: wire) }
             }
-            .padding(.bottom, 76)
+            .padding(.bottom, 70)
         }
         .background(AmbientBackground())
         .navigationTitle(title)
@@ -604,6 +638,7 @@ struct GroupTab: View {
     @EnvironmentObject var store: Store
     @State private var text = ""
     @State private var showCreate = false
+    @State private var targetId: String?   // 单独选一个回复：nil=全群都回
     private var members: [AccountRuntime] {
         store.runtimes.filter { store.groupIds.contains($0.id) }
     }
@@ -612,12 +647,15 @@ struct GroupTab: View {
         for rt in members {
             all += rt.messages[rt.account.groupSessionId] ?? []
         }
-        var seen = Set<String>()
+        // 群聊每个账号各存一份用户消息，合并时只留一份：
+        // 同文且时间相差 10 秒内视为同一条（旧逻辑按整秒，跨秒就重叠多份）
+        var keptUsers: [(text: String, time: Date)] = []
         return all.sorted { $0.time < $1.time }.filter { m in
-            if m.role == "user" {
-                let key = m.text + "\(Int(m.time.timeIntervalSince1970))"
-                if seen.contains(key) { return false }
-                seen.insert(key)
+            if m.role == "user", m.imageData == nil, m.fileData == nil {
+                if keptUsers.contains(where: {
+                    $0.text == m.text && abs($0.time.timeIntervalSince(m.time)) < 10
+                }) { return false }
+                keptUsers.append((m.text, m.time))
             }
             return true
         }
@@ -693,11 +731,14 @@ struct GroupTab: View {
                             }
                         }
                     }
-                    Composer(text: $text, sending: false) { img, fn, fd in
+                    targetBar
+                    Composer(text: $text, sending: false,
+                             placeholder: targetName.map { "@\($0)，只让他回复…" }
+                                 ?? "发消息，群里都回复；点成员可只@一个") { img, fn, fd in
                         let t = text; text = ""
                         sendToAll(t, img, fn, fd)
                     }
-                    .padding(.bottom, 76)
+                    .padding(.bottom, 70)
                 }
             }
             .background(AmbientBackground())
@@ -715,19 +756,66 @@ struct GroupTab: View {
         }
     }
 
+    private var targetName: String? {
+        members.first(where: { $0.id == targetId })?.account.name
+    }
+
+    // 单选回复条：全部 / 每个成员，选谁就只让谁回
+    private var targetBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                targetChip(id: nil, label: "全部回复")
+                ForEach(members) { rt in
+                    targetChip(id: rt.id, label: "@\(rt.account.name)")
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 8)
+        }
+    }
+    private func targetChip(id: String?, label: String) -> some View {
+        Button {
+            targetId = (targetId == id) ? nil : id
+        } label: {
+            Text(label).font(.caption.bold())
+                .padding(.horizontal, 13).padding(.vertical, 7)
+                .background {
+                    if targetId == id { Capsule().fill(Theme.brand) }
+                    else { Capsule().fill(.ultraThinMaterial) }
+                }
+                .overlay(Capsule().stroke(Color.primary.opacity(0.07)))
+                .foregroundStyle(targetId == id ? Color.white : Color.primary)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private var memberBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 ForEach(members) { rt in
-                    HStack(spacing: 7) {
-                        AvatarView(runtime: rt, size: 28)
-                        Text(rt.account.name).font(.subheadline.bold()).lineLimit(1)
-                        Circle().fill(rt.connected ? Color.green : Color.gray)
-                            .frame(width: 7, height: 7)
+                    Button {
+                        targetId = (targetId == rt.id) ? nil : rt.id
+                    } label: {
+                        HStack(spacing: 7) {
+                            AvatarView(runtime: rt, size: 28)
+                            Text(rt.account.name).font(.subheadline.bold()).lineLimit(1)
+                            if targetId == rt.id {
+                                Text("@").font(.caption.bold()).foregroundStyle(.white)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(Theme.brand))
+                            }
+                            Circle().fill(rt.connected ? Color.green : Color.gray)
+                                .frame(width: 7, height: 7)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().stroke(
+                            targetId == rt.id ? Color.purple.opacity(0.7)
+                                : Color.primary.opacity(0.07),
+                            lineWidth: targetId == rt.id ? 1.8 : 1))
+                        .contentShape(Capsule())
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Color.primary.opacity(0.07)))
+                    .buttonStyle(.plain)
                 }
                 Button { showCreate = true } label: {
                     Label(members.isEmpty ? "建群" : "加人", systemImage: "plus")
@@ -777,8 +865,23 @@ struct GroupTab: View {
         }
         store.save()
     }
-    private func sendToAll(_ t: String, _ img: Data?, _ fn: String?, _ fd: Data?) {
-        for rt in members {
+    private func sendToAll(_ raw: String, _ img: Data?, _ fn: String?, _ fd: Data?) {
+        var t = raw
+        var targets = members
+        // 输入框开头写 @名字 也能单选，只让那个回复
+        if t.hasPrefix("@") {
+            for rt in members where t.hasPrefix("@\(rt.account.name)") {
+                targets = [rt]
+                t = String(t.dropFirst(rt.account.name.count + 1))
+                    .trimmingCharacters(in: .whitespaces)
+                break
+            }
+        } else if let targetId, let one = members.first(where: { $0.id == targetId }) {
+            targets = [one]
+        }
+        let display = targets.count == 1 && members.count > 1
+            ? "@\(targets[0].account.name) \(t)" : t
+        for rt in targets {
             let sid = rt.account.groupSessionId
             var extra = ""
             if store.sharedMemoryEnabled {
@@ -791,7 +894,7 @@ struct GroupTab: View {
                 extra = others.joined(separator: "\n\n")
             }
             let wire = store.wireText(runtime: rt, sessionId: sid, text: t, extra: extra)
-            Task { await rt.send(sessionId: sid, text: t, image: img,
+            Task { await rt.send(sessionId: sid, text: display, image: img,
                                  fileName: fn, fileData: fd, wireText: wire) }
         }
     }

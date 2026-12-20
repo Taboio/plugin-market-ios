@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 @MainActor
 final class AccountRuntime: ObservableObject, Identifiable {
@@ -15,7 +16,10 @@ final class AccountRuntime: ObservableObject, Identifiable {
     var conn: HatchConnection?
     var http: HatchHTTP?
     private var buffers: [String: Data] = [:]
-    private var seenLineHashes = Set<UInt64>()
+    private var fetchedMedia = Set<String>()   // 图片 URL 去重：presentation+resources 同图只拉一次
+    private var lastActiveSessionId = ""
+    private var cachedConnect: (vm: String, token: String, notary: String, until: Date)?
+    private var foregroundObserver: NSObjectProtocol?
     private var pendingDelta: [String: String] = [:]   // 增量合并缓冲，60ms 刷一次屏
     private var deltaFlushTask: Task<Void, Never>?
     private var sessionsInFlight = false
@@ -38,6 +42,26 @@ final class AccountRuntime: ObservableObject, Identifiable {
            let data = try? Data(contentsOf: Self.avatarURL(account.avatarPath)) {
             avatarImage = UIImage(data: data)
         }
+        // 切后台 iOS 会掐 WebSocket，回前台立刻验活：活着不动，死了马上重连，
+        // 别等用户发消息才发现断了、状态还一直闪「连接失败」。
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.foregroundCheck() }
+        }
+    }
+
+    private func foregroundCheck() async {
+        guard !manualOff else { return }
+        if connected, let conn {
+            if await conn.wsPing() { status = "已连接"; return }
+            log("回前台验活失败，自动重连")
+            connected = false
+            subscribedKeys = []
+            buffers = [:]
+            conn.disconnect()
+        }
+        ensureConnected()
     }
     static func avatarURL(_ name: String) -> URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -55,8 +79,10 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 await self.connectOnce()
                 if self.connected || self.manualOff { break }
                 self.reconnectAttempt += 1
-                let delay = min(30.0, pow(2.0, Double(min(self.reconnectAttempt, 5))))
-                self.status = "连接失败，\(Int(delay)) 秒后自动重连…"
+                let delay = min(15.0, pow(2.0, Double(min(self.reconnectAttempt - 1, 4))))
+                if !self.status.contains("未放行"), !self.status.contains("登录失效") {
+                    self.status = "重连中…"
+                }
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             self.connectTask = nil
@@ -75,45 +101,59 @@ final class AccountRuntime: ObservableObject, Identifiable {
         let http = HatchHTTP(cookies: account.cookies, proxy: account.proxy, log: log)
         self.http = http
         do {
-            let (vmId, token, notary) = try await http.connectInfo()
-            account.vmId = vmId
-            account.cookies = http.cookies
+            // 重连先试缓存令牌（20 分钟内）：省掉 auth/check+session+token 三连请求，
+            // 断线恢复从十几秒降到一两秒；缓存令牌连不上再走完整链刷新。
+            var info: (String, String, String)
+            if let c = cachedConnect, c.until > Date() {
+                info = (c.vm, c.token, c.notary)
+            } else {
+                info = try await http.connectInfo()
+                account.cookies = http.cookies
+                cachedConnect = (info.0, info.1, info.2, Date().addingTimeInterval(20 * 60))
+            }
+            account.vmId = info.0
             let conn = HatchConnection(proxy: account.proxy, log: log)
-            conn.onDisconnect = { [weak self] in
+            conn.onDisconnect = { [weak self, weak conn] in
                 Task { @MainActor in
-                    guard let self, !self.manualOff else { return }
+                    // 旧连接的断开通知不能误杀新连接
+                    guard let self, !self.manualOff, self.conn === conn else { return }
                     self.connected = false
                     self.replying = false
                     self.subscribedKeys = []
-                    self.status = "已断开，自动重连中…"
+                    self.buffers = [:]
+                    self.status = "重连中…"
                     self.log("断线，自动重连")
                     self.ensureConnected()
                 }
             }
             do {
-                try await conn.connect(vmId: vmId, authToken: token, notary: notary)
+                try await conn.connect(vmId: info.0, authToken: info.1, notary: info.2)
             } catch {
                 if Self.isCancelled(error) { throw error }
-                log("首次连接失败，唤醒 VM 后重试：\(error.localizedDescription)")
-                await http.wake(vmId: vmId)
-                try await Task.sleep(nanoseconds: 6_000_000_000)
-                let (vm2, token2, notary2) = try await http.connectInfo()
+                log("连接失败，刷新令牌+唤醒 VM 后重试：\(error.localizedDescription)")
+                cachedConnect = nil
+                await http.wake(vmId: info.0)
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                let fresh = try await http.connectInfo()
                 account.cookies = http.cookies
-                try await conn.connect(vmId: vm2, authToken: token2, notary: notary2)
+                account.vmId = fresh.0
+                cachedConnect = (fresh.0, fresh.1, fresh.2, Date().addingTimeInterval(20 * 60))
+                try await conn.connect(vmId: fresh.0, authToken: fresh.1, notary: fresh.2)
             }
             self.conn = conn
             subscribedKeys = []
+            buffers = [:]
             connected = true
             reconnectAttempt = 0
+            pingFailures = 0
             status = "已连接"
             try await subscribe(sessionId: nil)
             startKeepalive()
-            // 名称头像/会话列表后台并行拉，不堵连接就绪和发消息
-            Task { await loadIdentity() }
-            Task { await loadSessions(force: true) }
-            // 预热群聊会话订阅，进群聊/发群消息不用现等订阅
-            if !account.groupSessionId.isEmpty {
-                Task { try? await subscribe(sessionId: account.groupSessionId) }
+            // 名称头像/会话列表串行后台拉：一连上就并发三四个请求抢发送队列，
+            // 是连上几秒卡顿/被踢的诱因之一；串行不堵发消息。
+            Task {
+                await loadIdentity()
+                await loadSessions(force: true)
             }
         } catch {
             if Self.isCancelled(error) {
@@ -135,44 +175,45 @@ final class AccountRuntime: ObservableObject, Identifiable {
 
     private func startKeepalive() {
         pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 40, repeats: true) { [weak self] _ in
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.pingOrReconnect() }
         }
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
-            // 令牌约 25 分钟过期：20 分钟主动断开重连，connectInfo 会拿新令牌
+            // 令牌约 25 分钟过期：20 分钟后、且不在回复时才主动续连，
+            // 回复中途断开重连会把这一轮打断（看起来像连上就断）。
             try? await Task.sleep(nanoseconds: 20 * 60 * 1_000_000_000)
+            while let self, !self.manualOff, self.connected, self.replying {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
             guard let self, !self.manualOff, self.connected else { return }
             self.log("令牌到期前主动续连")
-            self.status = "续令牌重连中…"
+            self.cachedConnect = nil
             self.connected = false
             self.subscribedKeys = []
+            self.buffers = [:]
             self.conn?.disconnect()
             self.ensureConnected()
         }
     }
 
     private func pingOrReconnect() async {
-        // 正在回复说明通道有流量，心跳别去抢发送队列
-        guard connected, !replying, let conn else { return }
-        let ok = await withTaskGroup(of: Bool.self) { group in
-            group.addTask { (try? await conn.call(verb: "POST", path: "/api/ping", body: [:])) != nil }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+        guard connected, let conn else { return }
+        // 最近 20 秒收到过帧说明通道活着，不用 ping
+        if Date().timeIntervalSince(conn.lastReceiveAt) < 20 {
+            pingFailures = 0
+            return
         }
-        if ok { pingFailures = 0; return }
+        // WebSocket 协议 ping，不占 Noise 队列、不依赖未知 RPC 路径
+        if await conn.wsPing() { pingFailures = 0; return }
         pingFailures += 1
         if pingFailures >= 2, connected, !manualOff {
             pingFailures = 0
             log("心跳连续无响应，自动重连")
-            status = "连接假死，自动重连中…"
+            status = "重连中…"
             connected = false
             subscribedKeys = []
+            buffers = [:]
             conn.disconnect()
             ensureConnected()
         }
@@ -192,7 +233,10 @@ final class AccountRuntime: ObservableObject, Identifiable {
     // 断线重连后 subscribedKeys 已清空，会重新订阅。
     @discardableResult
     func subscribe(sessionId: String?) async throws -> Int {
-        let key = sessionId ?? "global"
+        // 只订阅全局一条流：再按会话订阅会重复收到同一事件，消息翻倍重叠。
+        // 全局事件 payload 带 session_id，handleLine 按会话分发。
+        if sessionId != nil { return 200 }
+        let key = "global"
         if subscribedKeys.contains(key) { return 200 }
         guard let conn else { return 0 }
         var body: [String: Any] = ["capabilities": ["delta_stream", "chat_cancel"]]
@@ -213,7 +257,6 @@ final class AccountRuntime: ObservableObject, Identifiable {
         }
         guard connected else { return false }
         _ = try? await subscribe(sessionId: nil)
-        if !sessionId.isEmpty { _ = try? await subscribe(sessionId: sessionId) }
         return connected && subscribedKeys.contains("global")
     }
 
@@ -230,12 +273,8 @@ final class AccountRuntime: ObservableObject, Identifiable {
 
     private func handleLine(_ line: Data) {
         guard !line.isEmpty else { return }
-        // 去重只存行哈希，不存整行文本（transcript 行很大，存原文又占内存又慢）
-        var hash: UInt64 = 1469598103934665603
-        for b in line { hash = (hash ^ UInt64(b)) &* 1099511628211 }
-        if seenLineHashes.contains(hash) { return }
-        seenLineHashes.insert(hash)
-        if seenLineHashes.count > 8000 { seenLineHashes.removeAll() }
+        // 不做整行哈希去重：相同文本的增量行（「。」「的」）会被误吞丢字，
+        // 现在只订阅全局一条流，不会双份；消息级去重在 finish/合并处做。
         guard let text = String(data: line, encoding: .utf8) else { return }
         let obj = jsonObject(line)
         guard (obj["type"] as? String) == "event" else { return }
@@ -247,8 +286,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
             let t = payload["text"] as? String ?? ""
             appendDelta(sessionId: sid, text: t)
         case "delta.message_done":
-            let sid = payload.str("session_id", "chat_id")
-            finishMessage(sessionId: sid, payload: payload)
+            finishMessage(sessionId: resolveSessionId(payload), payload: payload)
         case "delta.presentation":
             handlePresentation(payload)
         case "task.status", "agent.status":
@@ -323,9 +361,15 @@ final class AccountRuntime: ObservableObject, Identifiable {
             last.commentary = commentaryOnly && status == "completed"
             list[list.count - 1] = last
         } else if !fullText.isEmpty {
-            list.append(ChatMessage(role: "assistant", text: fullText,
-                                    accountId: account.id, done: true,
-                                    commentary: commentaryOnly))
+            // 定稿事件重复到达（双订阅/重连回放）时，上一条同文就不重复追加
+            let dup = list.last.map {
+                $0.role == "assistant" && $0.done && Self.norm($0.text) == Self.norm(fullText)
+            } ?? false
+            if !dup {
+                list.append(ChatMessage(role: "assistant", text: fullText,
+                                        accountId: account.id, done: true,
+                                        commentary: commentaryOnly))
+            }
         }
         if status == "failed" {
             list.append(ChatMessage(role: "system", text: "这一轮失败了，再发一次试试。",
@@ -333,38 +377,85 @@ final class AccountRuntime: ObservableObject, Identifiable {
         }
         messages[sessionId] = list
         if !commentaryOnly || status != "completed" { replying = false }
-        // resources 兜底附件
-        for res in payload.arr("resources") {
-            if let metaStr = res["metadata"] as? String,
-               let meta = try? JSONSerialization.jsonObject(with: Data(metaStr.utf8)) as? [String: Any] {
-                let variants = meta["variants"] as? [String: Any] ?? [:]
-                if let url = variants["original"] as? String { fetchMedia(url: url, sessionId: sessionId) }
+        // resources 兜底附件（与 presentation 同图按 URL 去重）
+        for url in Self.mediaURLs(in: payload["resources"] ?? []) {
+            fetchMedia(url: url, sessionId: sessionId)
+        }
+    }
+
+    // 事件归属会话：session_id 缺失时看 chat_context，再兜底最近活跃/群聊/主会话。
+    // 旧版 presentation 无 session_id 时图片落进 messages[""]，界面永远看不到。
+    private func resolveSessionId(_ payload: [String: Any]) -> String {
+        let sid = payload.str("session_id", "chat_id")
+        if !sid.isEmpty { return sid }
+        let ctx = payload.dict("chat_context").str("chat_id", "session_id")
+        if !ctx.isEmpty { return ctx }
+        if !lastActiveSessionId.isEmpty { return lastActiveSessionId }
+        if !account.groupSessionId.isEmpty { return account.groupSessionId }
+        return sessions.first(where: { $0.isPrimary })?.id ?? ""
+    }
+
+    // 递归找媒体 URL：variants.original / url / original_url / metadata(JSON字符串) 等
+    // 形态都认，只认含 /media/ 或图片视频文件后缀的，避免把头像等无关链接拉进来。
+    static func mediaURLs(in any: Any) -> [String] {
+        var out: [String] = []
+        func isMedia(_ s: String) -> Bool {
+            let lower = s.lowercased()
+            if lower.contains("/media/") || lower.contains("/fs/raw/") { return true }
+            let exts = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".mov",
+                        ".mp3", ".wav", ".pdf"]
+            return exts.contains { lower.contains($0) }
+        }
+        func walk(_ v: Any) {
+            if let s = v as? String {
+                if isMedia(s), !out.contains(s) { out.append(s) }
+                // metadata 可能是 JSON 字符串，里面藏着 variants.original
+                if s.hasPrefix("{"), let obj = try? JSONSerialization.jsonObject(
+                    with: Data(s.utf8)) {
+                    walk(obj)
+                }
+            } else if let d = v as? [String: Any] {
+                for (k, val) in d {
+                    // variants 里只取 original，避免同一图多尺寸重复拉
+                    if k == "variants", let variants = val as? [String: Any] {
+                        if let orig = variants["original"] { walk(orig) }
+                        continue
+                    }
+                    walk(val)
+                }
+            } else if let a = v as? [Any] {
+                for item in a { walk(item) }
             }
         }
+        walk(any)
+        return out
     }
 
     private func handlePresentation(_ payload: [String: Any]) {
-        let sid = payload.str("session_id")
-        let data = payload.dict("data")
-        for kind in ["images", "videos", "files", "documents", "attachments"] {
-            for item in data.arr(kind) {
-                let variants = item["variants"] as? [String: Any] ?? [:]
-                if let url = variants["original"] as? String {
-                    fetchMedia(url: url, sessionId: sid)
-                }
-            }
-        }
+        let sid = resolveSessionId(payload)
+        let urls = Self.mediaURLs(in: payload["data"] ?? payload)
+        log("presentation 附件 \(urls.count) 个 → 会话 \(sid.isEmpty ? "主聊天" : sid)")
+        for url in urls { fetchMedia(url: url, sessionId: sid) }
     }
 
     private func fetchMedia(url: String, sessionId: String) {
-        guard let conn, let comps = URLComponents(string: url) else { return }
-        var path = comps.path
-        if let q = comps.query { path += "?\(q)" }
-        let name = comps.path.split(separator: "/").last.map(String.init) ?? "附件"
+        guard !fetchedMedia.contains(url) else { return }
+        fetchedMedia.insert(url)
+        // URL 可能是完整 https://<vm>.metaaivm.com/...（只在隧道内可达，取 path 走隧道）
+        // 也可能是 /media/raw/... 相对路径
+        var path = url
+        if let comps = URLComponents(string: url), comps.scheme != nil {
+            path = comps.path
+            if let q = comps.query { path += "?\(q)" }
+        }
+        if !path.hasPrefix("/") { path = "/" + path }
+        let name = path.split(separator: "/").last.map(String.init) ?? "附件"
         Task {
-            if let resp = try? await conn.call(verb: "GET", path: path), resp.status == 200,
-               !resp.body.isEmpty {
-                await MainActor.run {
+            for attempt in 0..<3 {
+                if let conn,
+                   let resp = try? await conn.call(verb: "GET", path: path, timeout: 60),
+                   resp.status == 200, !resp.body.isEmpty {
+                    log("附件拉取成功 \(name) \(resp.body.count) 字节")
                     var list = self.messages[sessionId] ?? []
                     if UIImage(data: resp.body) != nil {
                         list.append(ChatMessage(role: "assistant", text: "",
@@ -375,8 +466,18 @@ final class AccountRuntime: ObservableObject, Identifiable {
                                                 fileName: name, fileData: resp.body))
                     }
                     self.messages[sessionId] = list
+                    return
                 }
+                // 生成后数分钟内可取，刚生成可能还没就绪，隔几秒重试
+                log("附件拉取失败 \(name) 第 \(attempt + 1) 次")
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
+            self.fetchedMedia.remove(url)
+            var list = self.messages[sessionId] ?? []
+            list.append(ChatMessage(role: "system",
+                                    text: "附件 \(name) 没拉下来，去官方 App 看这张图。",
+                                    accountId: self.account.id))
+            self.messages[sessionId] = list
         }
     }
 
@@ -491,6 +592,23 @@ final class AccountRuntime: ObservableObject, Identifiable {
         if !list.isEmpty { sessions = list }
     }
 
+    // 剥掉发送时注入的共享记忆/群聊互通前缀，只留用户原文。
+    // 标记后可能跟换行/空格/无换行，取最后一次出现的位置之后的内容。
+    static func stripInjected(_ text: String) -> String {
+        if let r = text.range(of: "【我这次说的话】", options: .backwards) {
+            return String(text[r.upperBound...])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        // 只有注入段、没有原文标记的历史行不显示注入内容
+        if text.hasPrefix("【共享记忆") || text.hasPrefix("【群聊里") {
+            return ""
+        }
+        return text
+    }
+    static func norm(_ text: String) -> String {
+        stripInjected(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     @discardableResult
     func loadHistory(sessionId: String, force: Bool = false) async -> Bool {
         guard let conn else { log("历史未拉：还没连接"); return false }
@@ -529,6 +647,15 @@ final class AccountRuntime: ObservableObject, Identifiable {
                     .map { $0["text"] as? String ?? "" }
                     .joined()
             }
+            // 历史附件：resources/presentation 里的媒体 URL 拉下来渲染，
+            // 文本里的 [image:...]/[file:...] 占位剥掉不显示
+            let media = Self.mediaURLs(in: payload["resources"] ?? [])
+                + Self.mediaURLs(in: payload["data"] ?? [:])
+            for url in media { fetchMedia(url: url, sessionId: sessionId) }
+            text = text.replacingOccurrences(
+                of: "\\[(image|file):[^\\]]*\\]", with: "",
+                options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
             if kind.contains("user") || kind.contains("human") {
                 msgs.append(ChatMessage(role: "user", text: text, accountId: account.id))
@@ -538,14 +665,26 @@ final class AccountRuntime: ObservableObject, Identifiable {
             }
         }
         if !msgs.isEmpty {
-            // 同步合并：历史为准，但保留本地刚发/正在流式、历史里还没有的
-            let existing = messages[sessionId] ?? []
-            let histKeys = Set(msgs.map { $0.role + "|" + $0.text })
-            let localOnly = existing.filter {
-                !$0.done || $0.imageData != nil || $0.fileData != nil
-                    || !histKeys.contains($0.role + "|" + $0.text)
+            // 历史用户消息可能带注入前缀，显示时剥掉只留原文，避免和本地气泡重叠两份
+            msgs = msgs.compactMap { m in
+                guard m.role == "user" else { return m }
+                var copy = m; copy.text = Self.stripInjected(m.text)
+                return copy.text.isEmpty ? nil : copy
             }
-            messages[sessionId] = msgs + localOnly.filter { !$0.text.isEmpty || $0.imageData != nil || $0.fileData != nil }
+            // 同步合并：历史为准；本地只保留正在流式/带附件/历史还没有的（规范化比对去重）
+            let existing = messages[sessionId] ?? []
+            let histKeys = Set(msgs.map { $0.role + "|" + Self.norm($0.text) })
+            let localOnly = existing.filter { m in
+                if m.imageData != nil || m.fileData != nil { return true }
+                if !m.done, m.role == "assistant" {
+                    // 流式中但历史已有同文定稿 → 已覆盖，丢弃防重叠
+                    return !histKeys.contains("assistant|" + Self.norm(m.text))
+                }
+                return !histKeys.contains(m.role + "|" + Self.norm(m.text))
+            }
+            messages[sessionId] = msgs + localOnly.filter {
+                !$0.text.isEmpty || $0.imageData != nil || $0.fileData != nil
+            }
         }
         log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条（事件 \(events.count) 个）")
         return true
@@ -556,6 +695,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
     func send(sessionId: String, text: String, image: Data? = nil,
               fileName: String? = nil, fileData: Data? = nil,
               wireText: String? = nil) async {
+        lastActiveSessionId = sessionId
         var list = messages[sessionId] ?? []
         list.append(ChatMessage(role: "user", text: text, accountId: account.id,
                                 imageData: image, fileName: fileName ?? "", fileData: fileData))
