@@ -1,0 +1,638 @@
+import SwiftUI
+import PhotosUI
+
+struct RootView: View {
+    @EnvironmentObject var store: Store
+    @State private var tab = 0
+    var body: some View {
+        ZStack {
+            Color(.systemGroupedBackground).ignoresSafeArea()
+            switch tab {
+            case 0: MessagesTab()
+            case 1: GroupTab()
+            case 2: AccountsTab()
+            default: MeTab()
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            HStack(spacing: 4) {
+                tabItem(0, "消息", "message.fill")
+                tabItem(1, "群聊", "person.2.fill")
+                tabItem(2, "账号", "person.crop.circle.fill")
+                tabItem(3, "我的", "gearshape.fill")
+            }
+            .padding(6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Color.primary.opacity(0.08)))
+            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+            .padding(.horizontal, 28)
+            .padding(.bottom, 2)
+            .offset(y: 10)
+        }
+    }
+    private func tabItem(_ i: Int, _ title: String, _ icon: String) -> some View {
+        Button { tab = i } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 19, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .medium))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(tab == i ? Color.accentColor.opacity(0.16) : Color.clear,
+                        in: Capsule())
+            .foregroundStyle(tab == i ? Color.accentColor : Color.secondary)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// 动态头像：回复时光环旋转更明显
+struct AvatarView: View {
+    let runtime: AccountRuntime
+    var size: CGFloat = 44
+    @State private var spin = false
+    var body: some View {
+        ZStack {
+            if runtime.replying {
+                Circle()
+                    .stroke(AngularGradient(colors: [.blue, .purple, .pink, .blue],
+                                            center: .center), lineWidth: 3)
+                    .frame(width: size + 7, height: size + 7)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .animation(.linear(duration: 1.1).repeatForever(autoreverses: false),
+                               value: spin)
+                    .onAppear { spin = true }
+            }
+            if let img = runtime.avatarImage {
+                Image(uiImage: img).resizable().scaledToFill()
+                    .frame(width: size, height: size).clipShape(Circle())
+            } else {
+                Circle().fill(LinearGradient(colors: [.blue, .purple],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: size, height: size)
+                    .overlay(Text(String(runtime.account.name.prefix(1)))
+                        .font(.system(size: size * 0.42, weight: .bold))
+                        .foregroundStyle(.white))
+            }
+            Circle().fill(runtime.connected ? Color.green : Color.gray)
+                .frame(width: 11, height: 11)
+                .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
+                .offset(x: size / 2 - 4, y: size / 2 - 4)
+        }
+        .frame(width: size + 8, height: size + 8)
+    }
+}
+
+struct ApprovalCardView: View {
+    @EnvironmentObject var store: Store
+    let runtime: AccountRuntime
+    let card: ApprovalCard
+    @State private var busy = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                Text("批准请求 · \(runtime.account.name)")
+                    .font(.subheadline.bold())
+                Spacer()
+            }
+            Text(card.title).font(.headline)
+            if !card.detail.isEmpty {
+                Text(card.detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 10) {
+                ForEach(Array(card.options.enumerated()), id: \.offset) { _, opt in
+                    Button {
+                        busy = true
+                        Task { await runtime.decide(card, decision: opt.decision); busy = false }
+                    } label: {
+                        Text(opt.label)
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(opt.decision.contains("deny") || opt.decision.contains("reject")
+                                        ? Color.red.opacity(0.14) : Color.accentColor,
+                                        in: RoundedRectangle(cornerRadius: 12))
+                            .foregroundStyle(opt.decision.contains("deny") || opt.decision.contains("reject")
+                                             ? Color.red : Color.white)
+                            .contentShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+            }
+            if busy { ProgressView().frame(maxWidth: .infinity) }
+        }
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.orange.opacity(0.45), lineWidth: 1.5))
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
+    }
+}
+
+struct BubbleView: View {
+    let msg: ChatMessage
+    var body: some View {
+        VStack(alignment: msg.role == "user" ? .trailing : .leading, spacing: 6) {
+            if let data = msg.imageData, let img = UIImage(data: data) {
+                Image(uiImage: img).resizable().scaledToFit()
+                    .frame(maxWidth: 240).clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+            if !msg.text.isEmpty {
+                Text(msg.text)
+                    .font(.body)
+                    .foregroundStyle(msg.role == "user" ? Color.white
+                                     : msg.role == "system" ? Color.secondary : Color.primary)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(msg.role == "user" ? Color.accentColor
+                                : Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 20))
+                    .opacity(msg.commentary ? 0.65 : 1)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+struct Composer: View {
+    @Binding var text: String
+    var sending: Bool
+    var onSend: (Data?) -> Void
+    @State private var photo: PhotosPickerItem?
+    @State private var imageData: Data?
+    var body: some View {
+        VStack(spacing: 6) {
+            if let imageData, let img = UIImage(data: imageData) {
+                HStack {
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10))
+                    Button { self.imageData = nil } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+            HStack(alignment: .bottom, spacing: 10) {
+                PhotosPicker(selection: $photo, matching: .images) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 30)).foregroundStyle(Color.accentColor)
+                }
+                .onChange(of: photo) { _, item in
+                    Task {
+                        if let data = try? await item?.loadTransferable(type: Data.self),
+                           let img = UIImage(data: data) {
+                            imageData = img.jpegData(compressionQuality: 0.8)
+                        }
+                    }
+                }
+                TextField("发消息…", text: $text, axis: .vertical)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Color(.secondarySystemGroupedBackground),
+                                in: RoundedRectangle(cornerRadius: 22))
+                Button {
+                    let img = imageData; imageData = nil
+                    onSend(img)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 34))
+                        .foregroundStyle(text.isEmpty && imageData == nil
+                                         ? Color.secondary.opacity(0.4) : Color.accentColor)
+                }
+                .disabled(text.isEmpty && imageData == nil)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+}
+
+// MARK: - 消息 Tab（单聊）
+struct MessagesTab: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            Group {
+                if store.runtimes.isEmpty {
+                    EmptyState(icon: "person.crop.circle.badge.plus",
+                               title: "还没添加账号",
+                               text: "去「账号」页用邮箱验证码登录你的 Muse，名称头像会自动同步。")
+                } else {
+                    List {
+                        ForEach(store.runtimes) { rt in
+                            Section {
+                                NavigationLink {
+                                    ChatView(runtime: rt, sessionId: primaryId(rt),
+                                             title: rt.account.name)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        AvatarView(runtime: rt)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(rt.account.name).font(.headline)
+                                            Text(rt.status).font(.caption)
+                                                .foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if !rt.approvals.isEmpty {
+                                            Text("\(rt.approvals.count) 待批准")
+                                                .font(.caption.bold()).foregroundStyle(.orange)
+                                        }
+                                    }
+                                }
+                                ForEach(rt.sessions.filter { !$0.isPrimary }.prefix(8)) { s in
+                                    NavigationLink {
+                                        ChatView(runtime: rt, sessionId: s.id, title: s.title)
+                                    } label: {
+                                        HStack {
+                                            Image(systemName: "bubble.left").foregroundStyle(.secondary)
+                                            Text(s.title).lineLimit(1)
+                                            if s.unread > 0 {
+                                                Spacer()
+                                                Text("\(s.unread)").font(.caption.bold())
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                                    .background(Color.red, in: Capsule())
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("消息")
+        }
+    }
+    private func primaryId(_ rt: AccountRuntime) -> String {
+        rt.sessions.first(where: { $0.isPrimary })?.id ?? ""
+    }
+}
+
+struct ChatView: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var runtime: AccountRuntime
+    let sessionId: String
+    let title: String
+    @State private var text = ""
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 12) {
+                        ForEach(runtime.approvals) { card in
+                            ApprovalCardView(runtime: runtime, card: card)
+                        }
+                        ForEach(runtime.messages[sessionId] ?? []) { msg in
+                            HStack {
+                                if msg.role == "user" { Spacer(minLength: 48) }
+                                if msg.role != "user" {
+                                    AvatarView(runtime: runtime, size: 32)
+                                }
+                                BubbleView(msg: msg)
+                                if msg.role != "user" { Spacer(minLength: 48) }
+                            }
+                            .id(msg.id)
+                        }
+                        if runtime.replying {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("\(runtime.account.name) 正在回复…")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button("停止") { Task { await runtime.cancel(sessionId: sessionId) } }
+                                    .font(.caption.bold())
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(16)
+                }
+                .onChange(of: runtime.messages[sessionId]?.count) { _, _ in
+                    if let last = runtime.messages[sessionId]?.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
+            Composer(text: $text, sending: runtime.replying) { img in
+                let t = text; text = ""
+                Task { await runtime.send(sessionId: sessionId, text: t, image: img) }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if !runtime.connected { await runtime.connect(); store.save() }
+            if !sessionId.isEmpty { try? await runtime.subscribe(sessionId: sessionId) }
+            await runtime.loadHistory(sessionId: sessionId)
+        }
+    }
+}
+
+// MARK: - 群聊 Tab（双号并行）
+struct GroupTab: View {
+    @EnvironmentObject var store: Store
+    @State private var text = ""
+    private var members: [AccountRuntime] {
+        store.runtimes.filter { store.groupIds.contains($0.id) }
+    }
+    private var merged: [ChatMessage] {
+        var all: [ChatMessage] = []
+        for rt in members {
+            all += rt.messages[rt.account.groupSessionId] ?? []
+        }
+        // 用户消息每账号一份，群聊只显示一份
+        var seen = Set<String>()
+        return all.sorted { $0.time < $1.time }.filter { m in
+            if m.role == "user" {
+                let key = m.text + "\(Int(m.time.timeIntervalSince1970))"
+                if seen.contains(key) { return false }
+                seen.insert(key)
+            }
+            return true
+        }
+    }
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if members.count < 2 {
+                    EmptyState(icon: "person.2",
+                               title: "群聊要两个账号",
+                               text: "添加并在「账号」页勾选两个 Muse，群聊里同题双号同时并行回复。")
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 14) {
+                                ForEach(members) { rt in
+                                    ForEach(rt.approvals) { card in
+                                        ApprovalCardView(runtime: rt, card: card)
+                                    }
+                                }
+                                ForEach(merged) { msg in
+                                    groupRow(msg).id(msg.id)
+                                }
+                                ForEach(members.filter { $0.replying }) { rt in
+                                    HStack(spacing: 8) {
+                                        AvatarView(runtime: rt, size: 30)
+                                        ProgressView()
+                                        Text("\(rt.account.name) 正在回复…")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        Spacer()
+                                    }
+                                }
+                            }
+                            .padding(16)
+                        }
+                        .onChange(of: merged.count) { _, _ in
+                            if let last = merged.last {
+                                withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                            }
+                        }
+                    }
+                    Composer(text: $text, sending: false) { img in
+                        let t = text; text = ""
+                        sendToAll(t, img)
+                    }
+                }
+            }
+            .navigationTitle("群聊")
+            .task { await prepare() }
+        }
+    }
+    @ViewBuilder
+    private func groupRow(_ msg: ChatMessage) -> some View {
+        if msg.role == "user" {
+            HStack { Spacer(minLength: 48); BubbleView(msg: msg) }
+        } else if let rt = members.first(where: { $0.id == msg.accountId }) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(spacing: 3) {
+                    AvatarView(runtime: rt, size: 38)
+                    Text(rt.account.name).font(.caption2).foregroundStyle(.secondary)
+                        .lineLimit(1).frame(width: 52)
+                }
+                BubbleView(msg: msg)
+                Spacer(minLength: 40)
+            }
+        }
+    }
+    private func prepare() async {
+        for rt in members {
+            if rt.account.groupSessionId.isEmpty {
+                rt.account.groupSessionId = UUID().uuidString.lowercased()
+                store.save()
+            }
+            if !rt.connected { await rt.connect() }
+            try? await rt.subscribe(sessionId: rt.account.groupSessionId)
+        }
+        store.save()
+    }
+    private func sendToAll(_ t: String, _ img: Data?) {
+        // 双号同时并行：两条独立连接同时发，不等一个答完
+        for rt in members {
+            let sid = rt.account.groupSessionId
+            Task { await rt.send(sessionId: sid, text: t, image: img) }
+        }
+    }
+}
+
+// MARK: - 账号 Tab
+struct AccountsTab: View {
+    @EnvironmentObject var store: Store
+    @State private var showLogin = false
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.runtimes) { rt in
+                    Section {
+                        HStack(spacing: 12) {
+                            AvatarView(runtime: rt, size: 52)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(rt.account.name).font(.headline)
+                                Text(rt.account.email).font(.caption).foregroundStyle(.secondary)
+                                Text(rt.status).font(.caption).foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button(rt.connected ? "断开" : "连接") {
+                                Task {
+                                    if rt.connected { rt.disconnect() }
+                                    else { await rt.connect(); store.save() }
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        Toggle("加入群聊", isOn: Binding(
+                            get: { store.groupIds.contains(rt.id) },
+                            set: { on in
+                                if on { store.groupIds.append(rt.id) }
+                                else { store.groupIds.removeAll { $0 == rt.id } }
+                            }))
+                        NavigationLink("独立代理") { ProxyView(runtime: rt) }
+                    }
+                }
+                .onDelete { idx in
+                    for i in idx { store.remove(store.runtimes[i]) }
+                }
+                Button {
+                    showLogin = true
+                } label: {
+                    Label("添加 Muse 账号", systemImage: "plus.circle.fill")
+                        .font(.headline)
+                }
+            }
+            .navigationTitle("账号")
+            .sheet(isPresented: $showLogin) { LoginView() }
+        }
+    }
+}
+
+struct LoginView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    @State private var email = ""
+    @State private var code = ""
+    @State private var step = 0
+    @State private var busy = false
+    @State private var note = ""
+    @State private var candidates: [(String, String)] = []
+    @State private var http: HatchHTTP?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("邮箱验证码登录") {
+                    TextField("Muse 登录邮箱", text: $email)
+                        .keyboardType(.emailAddress).autocapitalization(.none)
+                    if step >= 1 {
+                        TextField("邮箱里的 6 位验证码", text: $code)
+                            .keyboardType(.numberPad)
+                    }
+                    if !note.isEmpty {
+                        Text(note).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if busy { ProgressView().frame(maxWidth: .infinity) }
+                    Button(step == 0 ? "发送验证码" : "登录") { Task { await go() } }
+                        .disabled(busy || email.isEmpty || (step >= 1 && code.isEmpty))
+                        .frame(maxWidth: .infinity)
+                }
+                if !candidates.isEmpty {
+                    Section("这个邮箱有多个账号，选一个") {
+                        ForEach(Array(candidates.enumerated()), id: \.offset) { _, c in
+                            Button(c.1.isEmpty ? c.0 : c.1) {
+                                Task { await pick(c.0) }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Text("密码不用填，App 不存密码。登录会话只存这台手机的钥匙串。未放行的账号会明确报错。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("添加账号")
+            .toolbar { ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { dismiss() } } }
+        }
+    }
+    private func go() async {
+        busy = true; defer { busy = false }
+        do {
+            if step == 0 {
+                let h = HatchHTTP(cookies: [:], proxy: ProxyConfig(),
+                                  log: { s in Task { @MainActor in store.log(s) } })
+                http = h
+                note = try await h.sendOTP(email: email.trimmingCharacters(in: .whitespaces))
+                step = 1
+            } else if let http {
+                if let cands = try await http.confirmOTP(code: code.trimmingCharacters(in: .whitespaces)) {
+                    candidates = cands
+                    note = "选一个账号继续"
+                } else {
+                    finish(http)
+                }
+            }
+        } catch {
+            note = error.localizedDescription
+        }
+    }
+    private func pick(_ id: String) async {
+        guard let http else { return }
+        busy = true; defer { busy = false }
+        do { try await http.selectAccount(id: id); finish(http) }
+        catch { note = error.localizedDescription }
+    }
+    private func finish(_ http: HatchHTTP) {
+        var account = Account()
+        account.email = email.trimmingCharacters(in: .whitespaces)
+        account.cookies = http.cookies
+        store.add(account)
+        dismiss()
+    }
+}
+
+struct ProxyView: View {
+    @EnvironmentObject var store: Store
+    @ObservedObject var runtime: AccountRuntime
+    var body: some View {
+        Form {
+            Picker("代理类型", selection: $runtime.account.proxy.type) {
+                Text("不用代理").tag("none")
+                Text("HTTP").tag("http")
+                Text("SOCKS5").tag("socks5")
+            }
+            if runtime.account.proxy.type != "none" {
+                TextField("主机", text: $runtime.account.proxy.host)
+                    .autocapitalization(.none)
+                TextField("端口", value: $runtime.account.proxy.port, format: .number)
+                    .keyboardType(.numberPad)
+            }
+            Section {
+                Text("填了独立代理，这个账号不用开 QX。Hysteria2 不能直接填，用 Hy2 时开 QX 走系统代理。改完断开重连生效。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("独立代理")
+        .onDisappear { store.save() }
+    }
+}
+
+// MARK: - 我的 Tab
+struct MeTab: View {
+    @EnvironmentObject var store: Store
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("叠号Muse") {
+                    LabeledContent("版本", value: "1.0.0")
+                    LabeledContent("账号数", value: "\(store.runtimes.count)")
+                    Text("原生直连 Muse 官方通道：邮箱验证码登录、双号并行、批准卡 App 内处理。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("协议日志（连不上看这里）") {
+                    if store.logs.isEmpty {
+                        Text("暂无日志").foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(store.logs.suffix(120).enumerated()), id: \.offset) { _, line in
+                        Text(line).font(.caption2.monospaced())
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .navigationTitle("我的")
+        }
+    }
+}
+
+struct EmptyState: View {
+    let icon: String; let title: String; let text: String
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: icon).font(.system(size: 52)).foregroundStyle(Color.accentColor)
+            Text(title).font(.title3.bold())
+            Text(text).font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}

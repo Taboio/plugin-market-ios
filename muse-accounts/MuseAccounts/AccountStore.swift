@@ -1,0 +1,444 @@
+import Foundation
+import SwiftUI
+
+@MainActor
+final class AccountRuntime: ObservableObject, Identifiable {
+    let id: String
+    @Published var account: Account
+    @Published var status: String = "未连接"
+    @Published var connected = false
+    @Published var replying = false
+    @Published var sessions: [ChatSessionInfo] = []
+    @Published var messages: [String: [ChatMessage]] = [:] // sessionId -> 消息
+    @Published var approvals: [ApprovalCard] = []
+    @Published var avatarImage: UIImage?
+    var conn: HatchConnection?
+    var http: HatchHTTP?
+    private var buffers: [String: Data] = [:]
+    private var seenLines = Set<String>()
+    private var pingTimer: Timer?
+    let log: LogFn
+
+    init(account: Account, log: @escaping LogFn) {
+        self.id = account.id; self.account = account; self.log = log
+        if !account.avatarPath.isEmpty,
+           let data = try? Data(contentsOf: Self.avatarURL(account.avatarPath)) {
+            avatarImage = UIImage(data: data)
+        }
+    }
+    static func avatarURL(_ name: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(name)
+    }
+
+    func connect() async {
+        if connected { return }
+        status = "连接中…"
+        let http = HatchHTTP(cookies: account.cookies, proxy: account.proxy, log: log)
+        self.http = http
+        do {
+            let (vmId, token, notary) = try await http.connectInfo()
+            account.vmId = vmId
+            account.cookies = http.cookies
+            let conn = HatchConnection(proxy: account.proxy, log: log)
+            conn.onDisconnect = { [weak self] in
+                Task { @MainActor in
+                    self?.connected = false
+                    self?.status = "已断开，点重连"
+                    self?.replying = false
+                }
+            }
+            do {
+                try await conn.connect(vmId: vmId, authToken: token, notary: notary)
+            } catch {
+                log("首次连接失败，唤醒 VM 后重试：\(error.localizedDescription)")
+                await http.wake(vmId: vmId)
+                try await Task.sleep(nanoseconds: 6_000_000_000)
+                let (vm2, token2, notary2) = try await http.connectInfo()
+                account.cookies = http.cookies
+                try await conn.connect(vmId: vm2, authToken: token2, notary: notary2)
+            }
+            self.conn = conn
+            connected = true
+            status = "已连接"
+            try await subscribe(sessionId: nil)
+            await loadIdentity()
+            await loadSessions()
+            pingTimer?.invalidate()
+            pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+                Task { await self?.conn?.ping() }
+            }
+        } catch {
+            status = error.localizedDescription
+            log("连接失败：\(error.localizedDescription)")
+        }
+    }
+
+    func disconnect() {
+        pingTimer?.invalidate()
+        conn?.disconnect(); conn = nil
+        connected = false; replying = false; status = "未连接"
+    }
+
+    func subscribe(sessionId: String?) async throws {
+        guard let conn else { return }
+        var body: [String: Any] = ["capabilities": ["delta_stream", "chat_cancel"]]
+        if let sessionId { body["session_id"] = sessionId }
+        let key = sessionId ?? "global"
+        let status = try await conn.subscribe(path: "/chat/subscribe", body: body) { [weak self] data in
+            Task { @MainActor in self?.feed(data, key: key) }
+        }
+        log("订阅 \(key) → \(status)")
+    }
+
+    private func feed(_ data: Data, key: String) {
+        var buf = buffers[key] ?? Data()
+        buf += data
+        while let nl = buf.firstIndex(of: 0x0A) {
+            let line = Data(buf[..<nl])
+            buf = Data(buf[buf.index(after: nl)...])
+            handleLine(line)
+        }
+        buffers[key] = buf
+    }
+
+    private func handleLine(_ line: Data) {
+        guard !line.isEmpty, let text = String(data: line, encoding: .utf8) else { return }
+        if seenLines.contains(text) { return }
+        seenLines.insert(text)
+        if seenLines.count > 4000 { seenLines.removeAll() }
+        let obj = jsonObject(line)
+        guard (obj["type"] as? String) == "event" else { return }
+        let event = obj["event"] as? String ?? ""
+        let payload = obj.dict("payload")
+        switch event {
+        case "delta.text_append":
+            let sid = payload.str("session_id")
+            let t = payload["text"] as? String ?? ""
+            appendDelta(sessionId: sid, text: t)
+        case "delta.message_done":
+            let sid = payload.str("session_id", "chat_id")
+            finishMessage(sessionId: sid, payload: payload)
+        case "delta.presentation":
+            handlePresentation(payload)
+        case "task.status", "agent.status":
+            if (payload["status"] as? String) == "running" { replying = true }
+        case "approvals.snapshot", "needs_approval":
+            handleApprovals(payload, raw: text)
+        case "client.invoke":
+            // 不注册工具；意外收到就错误回传，避免一轮挂满超时
+            let invokeId = payload.str("invoke_id")
+            log("收到 client.invoke（未注册工具，拒绝）\(payload.str("command_id"))")
+            Task {
+                _ = try? await conn?.call(verb: "POST", path: "/client/invoke-result", body: [
+                    "invoke_id": invokeId, "ok": false,
+                    "error": ["code": "unsupported", "message": "client has no device commands"]])
+            }
+        case "sessions.updated":
+            Task { await loadSessions() }
+        default:
+            break
+        }
+    }
+
+    private func appendDelta(sessionId: String, text: String) {
+        guard !text.isEmpty else { return }
+        replying = true
+        var list = messages[sessionId] ?? []
+        if var last = list.last, last.role == "assistant", !last.done {
+            last.text += text
+            list[list.count - 1] = last
+        } else {
+            list.append(ChatMessage(role: "assistant", text: text,
+                                    accountId: account.id, done: false))
+        }
+        messages[sessionId] = list
+    }
+
+    private func finishMessage(sessionId: String, payload: [String: Any]) {
+        let status = payload["status"] as? String ?? ""
+        // transcript 权威全文
+        var fullText = ""
+        var commentaryOnly = true
+        let transcript = payload.dict("transcript")
+        for msg in transcript.arr("messages") {
+            for item in msg.arr("content") where (item["type"] as? String) == "text" {
+                let recipient = item["recipient"] as? String ?? ""
+                if recipient != "commentary" { commentaryOnly = false }
+                fullText += item["text"] as? String ?? ""
+            }
+        }
+        var list = messages[sessionId] ?? []
+        if var last = list.last, last.role == "assistant", !last.done {
+            if !fullText.isEmpty { last.text = fullText }
+            last.done = true
+            last.commentary = commentaryOnly && status == "completed"
+            list[list.count - 1] = last
+        } else if !fullText.isEmpty {
+            list.append(ChatMessage(role: "assistant", text: fullText,
+                                    accountId: account.id, done: true,
+                                    commentary: commentaryOnly))
+        }
+        if status == "failed" {
+            list.append(ChatMessage(role: "system", text: "这一轮失败了，再发一次试试。",
+                                    accountId: account.id))
+        }
+        messages[sessionId] = list
+        if !commentaryOnly || status != "completed" { replying = false }
+        // resources 兜底附件
+        for res in payload.arr("resources") {
+            if let metaStr = res["metadata"] as? String,
+               let meta = try? JSONSerialization.jsonObject(with: Data(metaStr.utf8)) as? [String: Any] {
+                let variants = meta["variants"] as? [String: Any] ?? [:]
+                if let url = variants["original"] as? String { fetchMedia(url: url, sessionId: sessionId) }
+            }
+        }
+    }
+
+    private func handlePresentation(_ payload: [String: Any]) {
+        let sid = payload.str("session_id")
+        let data = payload.dict("data")
+        for kind in ["images", "videos"] {
+            for item in data.arr(kind) {
+                let variants = item["variants"] as? [String: Any] ?? [:]
+                if let url = variants["original"] as? String {
+                    fetchMedia(url: url, sessionId: sid)
+                }
+            }
+        }
+    }
+
+    private func fetchMedia(url: String, sessionId: String) {
+        guard let conn, let comps = URLComponents(string: url) else { return }
+        var path = comps.path
+        if let q = comps.query { path += "?\(q)" }
+        Task {
+            if let resp = try? await conn.call(verb: "GET", path: path), resp.status == 200,
+               UIImage(data: resp.body) != nil {
+                await MainActor.run {
+                    var list = self.messages[sessionId] ?? []
+                    list.append(ChatMessage(role: "assistant", text: "",
+                                            accountId: self.account.id, imageData: resp.body))
+                    self.messages[sessionId] = list
+                }
+            }
+        }
+    }
+
+    // 批准卡：原生字段未完全钉死，递归找带 id 的批准对象，容错渲染
+    private func handleApprovals(_ payload: [String: Any], raw: String) {
+        log("批准事件原文：\(String(raw.prefix(600)))")
+        var found: [[String: Any]] = []
+        func walk(_ any: Any) {
+            if let d = any as? [String: Any] {
+                let id = d.str("approvalId", "approval_id", "id")
+                let hasOptions = d["options"] != nil || d["choices"] != nil
+                let hasTitle = d["title"] != nil || d["question"] != nil || d["policySubject"] != nil
+                if !id.isEmpty && (hasOptions || hasTitle) { found.append(d) }
+                for v in d.values { walk(v) }
+            } else if let a = any as? [Any] {
+                for v in a { walk(v) }
+            }
+        }
+        walk(payload)
+        var cards: [ApprovalCard] = []
+        for d in found {
+            let id = d.str("approvalId", "approval_id", "id")
+            var options: [(String, String)] = []
+            for o in d.arr("options") + d.arr("choices") {
+                let decision = o.str("decision", "choiceId", "id", "value")
+                let label = o.str("label", "title", "text")
+                if !decision.isEmpty { options.append((decision, label.isEmpty ? decision : label)) }
+            }
+            if options.isEmpty {
+                options = [("allow_once", "允许一次"), ("deny_once", "拒绝")]
+            }
+            var detailLines: [String] = []
+            for item in d.arr("details") {
+                detailLines.append("\(item.str("label"))：\(item.str("value"))")
+            }
+            let detail = detailLines.isEmpty
+                ? d.str("question", "description", "policySubject", "subject")
+                : detailLines.joined(separator: "\n")
+            cards.append(ApprovalCard(
+                id: id, accountId: account.id,
+                title: d.str("title", "question", "policySubject").isEmpty
+                    ? "需要你批准" : d.str("title", "question", "policySubject"),
+                detail: detail, options: options, rawJSON: raw))
+        }
+        // snapshot 语义：以最新快照为准对账
+        approvals = cards
+    }
+
+    func decide(_ card: ApprovalCard, decision: String) async {
+        guard let conn else { return }
+        log("批准回传 \(card.id) → \(decision)")
+        // 原生路径未钉死：候选路径逐个试，日志记录哪个通（见 docs/protocol-approval.md §3.4）
+        let candidates: [(Int, String, [String: Any])] = [
+            (1, "/approvals/\(card.id)/decide", ["decision": decision]),
+            (1, "/approvals/decide", ["approval_id": card.id, "decision": decision]),
+            (1, "/approvals/\(card.id)", ["decision": decision]),
+            (0, "/approvals/\(card.id)/decide", ["decision": decision]),
+            (0, "/chat/approvals/\(card.id)", ["decision": decision]),
+        ]
+        for (service, path, body) in candidates {
+            if let resp = try? await conn.call(verb: "POST", path: path, body: body, service: service) {
+                log("批准候选 service=\(service) \(path) → \(resp.status) \(String(data: resp.body.prefix(200), encoding: .utf8) ?? "")")
+                if resp.status == 200 || resp.status == 201 || resp.status == 204 {
+                    approvals.removeAll { $0.id == card.id }
+                    return
+                }
+            }
+        }
+        log("批准回传候选全失败，去官方 App/网页点批准，日志已记录")
+    }
+
+    func loadIdentity() async {
+        guard let conn else { return }
+        guard let resp = try? await conn.call(verb: "GET", path: "/identity"),
+              resp.status == 200 else { log("identity 拉取失败"); return }
+        let result = jsonObject(resp.body).dict("result")
+        let name = result["name"] as? String ?? ""
+        if !name.isEmpty { account.displayName = name }
+        let avatar = result.dict("avatar")
+        account.themeColor = avatar["chat_theme_color"] as? String ?? ""
+        let imagePath = avatar.str("image_path", "canonical_path")
+        if !imagePath.isEmpty {
+            for prefix in ["/media/raw/", "/fs/raw/"] {
+                if let r = try? await conn.call(verb: "GET", path: prefix + imagePath),
+                   r.status == 200, let img = UIImage(data: r.body) {
+                    avatarImage = img
+                    let file = "avatar-\(account.id).png"
+                    try? r.body.write(to: Self.avatarURL(file))
+                    account.avatarPath = file
+                    break
+                }
+            }
+        }
+        log("名称头像已同步：\(account.name)")
+    }
+
+    func loadSessions() async {
+        guard let conn else { return }
+        guard let resp = try? await conn.call(verb: "GET", path: "/api/session/list"),
+              resp.status == 200 else { return }
+        let result = jsonObject(resp.body).dict("result")
+        let list = result.arr("sessions").map { s in
+            ChatSessionInfo(id: s.str("session_id", "id"),
+                            title: s.str("title").isEmpty ? "旁聊" : s.str("title"),
+                            isPrimary: (s["is_primary"] as? Bool) ?? false,
+                            unread: (s["unread_count"] as? Int) ?? 0)
+        }.filter { !$0.id.isEmpty }
+        if !list.isEmpty { sessions = list }
+    }
+
+    func loadHistory(sessionId: String) async {
+        guard let conn else { return }
+        var path = "/chat/history?limit=50"
+        if !sessionId.isEmpty { path += "&session_id=\(sessionId)" }
+        guard let resp = try? await conn.call(verb: "GET", path: path),
+              resp.status == 200 else { return }
+        let result = jsonObject(resp.body).dict("result")
+        var msgs: [ChatMessage] = []
+        for ev in result.arr("chat_events") {
+            let type = ev.str("type", "event")
+            let payload = ev.dict("payload").isEmpty ? ev : ev.dict("payload")
+            let text = payload.str("text", "content", "message")
+            if type.contains("user") && !text.isEmpty {
+                msgs.append(ChatMessage(role: "user", text: text, accountId: account.id))
+            } else if (type.contains("assistant") || type.contains("message_done")) && !text.isEmpty {
+                msgs.append(ChatMessage(role: "assistant", text: text, accountId: account.id))
+            }
+        }
+        if !msgs.isEmpty { messages[sessionId] = msgs }
+        log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条")
+    }
+
+    func send(sessionId: String, text: String, image: Data? = nil) async {
+        guard let conn else { status = "还没连上，先连接"; return }
+        var list = messages[sessionId] ?? []
+        list.append(ChatMessage(role: "user", text: text, accountId: account.id, imageData: image))
+        messages[sessionId] = list
+        replying = true
+        var body: [String: Any] = ["message": text,
+                                   "capabilities": ["delta_stream", "chat_cancel"]]
+        if !sessionId.isEmpty { body["session_id"] = sessionId }
+        if let image {
+            body["items"] = [
+                ["type": "text", "text": text],
+                ["type": "image", "mime_type": "image/jpeg",
+                 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"],
+            ]
+        }
+        do {
+            let resp = try await conn.call(verb: "POST", path: "/chat/stream", body: body)
+            log("chat/stream → \(resp.status)")
+            if resp.status != 200 {
+                replying = false
+                var l = messages[sessionId] ?? []
+                l.append(ChatMessage(role: "system",
+                                     text: "发送失败（\(resp.status)），看日志或重连。",
+                                     accountId: account.id))
+                messages[sessionId] = l
+            }
+        } catch {
+            replying = false
+            log("发送失败：\(error.localizedDescription)")
+        }
+    }
+
+    func cancel(sessionId: String) async {
+        _ = try? await conn?.call(verb: "POST", path: "/chat/cancel",
+                                  body: ["session_id": sessionId])
+        replying = false
+    }
+}
+
+@MainActor
+final class Store: ObservableObject {
+    @Published var runtimes: [AccountRuntime] = []
+    @Published var logs: [String] = []
+    @Published var groupIds: [String] = [] // 群聊选中的账号
+
+    init() { load() }
+
+    func log(_ s: String) {
+        let line = "\(Self.time()) \(s)"
+        logs.append(line)
+        if logs.count > 500 { logs.removeFirst(logs.count - 500) }
+    }
+    private static func time() -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
+        return f.string(from: Date())
+    }
+
+    func load() {
+        guard let data = Keychain.load("accounts"),
+              let accounts = try? JSONDecoder().decode([Account].self, from: data) else { return }
+        runtimes = accounts.map { AccountRuntime(account: $0, log: { [weak self] s in
+            Task { @MainActor in self?.log(s) }
+        }) }
+        groupIds = Array(runtimes.prefix(2).map { $0.id })
+    }
+    func save() {
+        let accounts = runtimes.map { $0.account }
+        if let data = try? JSONEncoder().encode(accounts) {
+            Keychain.save("accounts", data)
+        }
+    }
+    func add(_ account: Account) {
+        let rt = AccountRuntime(account: account, log: { [weak self] s in
+            Task { @MainActor in self?.log(s) }
+        })
+        runtimes.append(rt)
+        if groupIds.count < 2 { groupIds.append(rt.id) }
+        save()
+        Task { await rt.connect(); save() }
+    }
+    func remove(_ rt: AccountRuntime) {
+        rt.disconnect()
+        runtimes.removeAll { $0.id == rt.id }
+        groupIds.removeAll { $0 == rt.id }
+        save()
+    }
+}
