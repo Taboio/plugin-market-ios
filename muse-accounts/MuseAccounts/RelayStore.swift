@@ -1,0 +1,635 @@
+import Foundation
+import SwiftUI
+
+// 中转客户端：AWS 主力（relay-aws.xiaomu.cyou），CF 兜底。
+// App 不直连 Muse、不存 Muse 密码；账号常驻在中转，断线由中转重连。
+@MainActor
+final class RelayStore: ObservableObject {
+static let endpoints: [(key: String, label: String, base: String)] = [
+("aws", "AWS 中转", "https://relay-aws.xiaomu.cyou"),
+("cf", "CF 中转", "https://muse-relay.xiaomu-link.workers.dev"),
+]
+
+@Published var paired = false
+@Published var relayLabel = "未连接"
+@Published var relayOK = false
+@Published var accounts: [RelayAccount] = []
+@Published var sessions: [SessionInfo] = []
+@Published var spaces: [SpaceItem] = []
+@Published var tasks: [TaskItem] = []
+@Published var approvals: [Approval] = []
+@Published var groupMessages: [Msg] = []
+@Published var chatMessages: [String: [Msg]] = [:] // accountKey -> 单聊
+@Published var replying: Set<String> = [] // accountKey 正在回复
+@Published var toast = ""
+@Published var memoryEnabled = true
+@Published var memoryText = ""
+@Published var avatarCache: [String: Data] = [:]
+@Published var mediaCache: [String: Data] = [:]
+@Published var groupId = ""
+@Published var groupEndpoint = "aws"
+
+private var tokens: [String: String] = [:] // endpoint -> token
+private var wsTasks: [String: URLSessionWebSocketTask] = [:]
+private var seenFinal = Set<String>() // 回复去重：message_id / 内容指纹
+private var streamMsgId: [String: String] = [:] // accountKey|session -> 流式消息 id
+private var hiddenSessions = Set<String>()
+private var hiddenSpaces = Set<String>()
+private var started = false
+
+init() {
+for ep in Self.endpoints {
+if let d = Keychain.load("relay-token-\(ep.key)"),
+let t = String(data: d, encoding:.utf8),!t.isEmpty {
+tokens[ep.key] = t
+}
+}
+paired =!tokens.isEmpty
+hiddenSessions = Set(UserDefaults.standard.stringArray(forKey: "hiddenSessions")?? [])
+hiddenSpaces = Set(UserDefaults.standard.stringArray(forKey: "hiddenSpaces")?? [])
+if let d = UserDefaults.standard.data(forKey: "tasks"),
+let t = try? JSONDecoder().decode([TaskItem].self, from: d) { tasks = t}
+}
+
+func showToast(_ s: String) {
+toast = s
+Task { try? await Task.sleep(nanoseconds: 2_200_000_000); if toast == s { toast = ""}}
+}
+
+// MARK: 配对
+func pair(code: String) async -> Bool {
+var okAny = false
+for ep in Self.endpoints {
+guard let url = URL(string: ep.base + "/api/pair") else { continue}
+var req = URLRequest(url: url)
+req.httpMethod = "POST"
+req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+req.httpBody = jsonData(["code": code])
+req.timeoutInterval = 15
+if let (data, resp) = try? await URLSession.shared.data(for: req),
+(resp as? HTTPURLResponse)?.statusCode == 200 {
+let token = jsonObject(data).str("token")
+if!token.isEmpty {
+tokens[ep.key] = token
+Keychain.save("relay-token-\(ep.key)", Data(token.utf8))
+okAny = true
+}
+}
+}
+if okAny { paired = true; await start()}
+return okAny
+}
+
+func unpair() {
+for ep in Self.endpoints { Keychain.delete("relay-token-\(ep.key)")}
+tokens = [:]; paired = false; accounts = []
+wsTasks.values.forEach { $0.cancel(with:.goingAway, reason: nil)}
+wsTasks = [:]
+}
+
+// MARK: HTTP
+private func base(_ ep: String) -> String {
+Self.endpoints.first { $0.key == ep}?.base?? Self.endpoints[0].base
+}
+@discardableResult
+func api(_ ep: String, _ method: String, _ path: String, body: [String: Any]? = nil) async -> (Int, [String: Any]) {
+guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return (0, [:])}
+var req = URLRequest(url: url)
+req.httpMethod = method
+req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+req.timeoutInterval = 30
+if let body {
+req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+req.httpBody = jsonData(body)
+}
+do {
+let (data, resp) = try await URLSession.shared.data(for: req)
+return ((resp as? HTTPURLResponse)?.statusCode?? 0, jsonObject(data))
+} catch { return (0, ["error": error.localizedDescription])}
+}
+func apiData(_ ep: String, _ path: String) async -> Data? {
+guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return nil}
+var req = URLRequest(url: url)
+req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+req.timeoutInterval = 30
+guard let (data, resp) = try? await URLSession.shared.data(for: req),
+(resp as? HTTPURLResponse)?.statusCode == 200 else { return nil}
+return data
+}
+
+// MARK: 启动 / 刷新
+func start() async {
+guard paired else { return}
+if!started { started = true}
+await refreshAll()
+for ep in Self.endpoints where tokens[ep.key]!= nil { connectWS(ep.key)}
+}
+
+func refreshAll() async {
+var all: [RelayAccount] = []
+var label = "未连接"; var ok = false
+for ep in Self.endpoints {
+guard tokens[ep.key]!= nil else { continue}
+let (code, obj) = await api(ep.key, "GET", "/api/accounts")
+if code == 200 {
+if!ok { label = "\(ep.label) · 已连接"; ok = true}
+for a in obj.arr("accounts") {
+let aid = a.str("id"); if aid.isEmpty { continue}
+all.append(RelayAccount(
+id: "\(ep.key)|\(aid)", accountId: aid, endpoint: ep.key,
+name: a.str("name"), email: a.str("email"), status: a.str("status"),
+avatarRelayPath: a.str("avatar_relay_path"), themeColor: a.str("theme_color")))
+}
+}
+}
+// 同邮箱多分片去重：AWS 优先
+var seen = Set<String>(); var dedup: [RelayAccount] = []
+for a in all {
+let k = a.email.isEmpty? a.id: a.email.lowercased()
+if seen.insert(k).inserted { dedup.append(a)}
+}
+accounts = dedup
+relayLabel = label; relayOK = ok
+await refreshSessions()
+await refreshSpaces()
+await refreshMemory()
+await ensureGroup()
+for a in accounts { await loadAvatar(a)}
+}
+
+func refreshSessions() async {
+var out: [SessionInfo] = []
+for a in accounts {
+let (code, obj) = await api(a.endpoint, "GET", "/api/accounts/\(a.accountId)/sessions")
+guard code == 200 else { continue}
+let list = obj.arr("sessions").isEmpty? obj.dict("result").arr("sessions"): obj.arr("sessions")
+for s in list {
+let sid = s.str("session_id", "id"); if sid.isEmpty { continue}
+let key = "\(a.id)|\(sid)"
+if hiddenSessions.contains(key) { continue}
+out.append(SessionInfo(id: key, accountKey: a.id, sessionId: sid,
+title: s.str("title").isEmpty? "旁聊": s.str("title"),
+isPrimary: s.bool("is_primary"),
+unread: Int(s.num("unread_count"))))
+}
+}
+sessions = out
+}
+
+func refreshSpaces() async {
+var out: [SpaceItem] = []
+for ep in Self.endpoints where tokens[ep.key]!= nil {
+let (code, obj) = await api(ep.key, "GET", "/api/spaces")
+guard code == 200 else { continue}
+for s in obj.arr("spaces") {
+let sid = s.str("id", "slug", "asset_id"); if sid.isEmpty { continue}
+let key = "\(ep.key)|\(sid)"
+if hiddenSpaces.contains(key) { continue}
+out.append(SpaceItem(id: key, name: s.str("name", "title"),
+desc: s.str("summary", "desc"), endpoint: ep.key))
+}
+}
+spaces = out
+}
+
+func refreshMemory() async {
+for ep in Self.endpoints where tokens[ep.key]!= nil {
+let (code, obj) = await api(ep.key, "GET", "/api/memory")
+if code == 200 {
+let m = obj.dict("memory")
+memoryEnabled = m.bool("enabled"); memoryText = m.str("text")
+return
+}
+}
+}
+
+func saveMemory() async {
+for ep in Self.endpoints where tokens[ep.key]!= nil {
+_ = await api(ep.key, "PUT", "/api/memory",
+body: ["enabled": memoryEnabled, "text": memoryText])
+}
+showToast(memoryEnabled? "记忆融合已开，全部号共享": "记忆融合已关")
+}
+
+// MARK: 头像 / 媒体
+func loadAvatar(_ a: RelayAccount) async {
+guard!a.avatarRelayPath.isEmpty, avatarCache[a.id] == nil else { return}
+if let d = await apiData(a.endpoint, a.avatarRelayPath) { avatarCache[a.id] = d}
+}
+func loadMedia(accountKey: String, path: String) async {
+let key = accountKey + "|" + path
+guard mediaCache[key] == nil,
+let a = accounts.first(where: { $0.id == accountKey}) else { return}
+let full = path.hasPrefix("/")? path: "/api/accounts/\(a.accountId)/media?url=\(path.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed)?? path)"
+if let d = await apiData(a.endpoint, full) { mediaCache[key] = d}
+}
+
+// MARK: 单聊
+func appSessionId(_ a: RelayAccount) -> String {
+let k = "app-session-\(a.id)"
+if let s = UserDefaults.standard.string(forKey: k) { return s}
+let s = UUID().uuidString
+UserDefaults.standard.set(s, forKey: k)
+return s
+}
+func loadChat(_ a: RelayAccount) async {
+let sid = appSessionId(a)
+let (code, obj) = await api(a.endpoint, "GET",
+"/api/accounts/\(a.accountId)/history?session_id=\(sid)&limit=50")
+guard code == 200 else { return}
+var msgs: [Msg] = []
+for m in obj.arr("messages") {
+let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty { continue}
+msgs.append(Msg(id: m.str("id").isEmpty? UUID().uuidString: m.str("id"),
+role: m.str("role").isEmpty? "assistant": m.str("role"),
+text: text, accountKey: a.id, sessionId: sid,
+mediaPaths: mediaPaths(m)))
+}
+chatMessages[a.id] = dedupMsgs(msgs)
+}
+private func mediaPaths(_ m: [String: Any]) -> [String] {
+var out: [String] = []
+if let arr = m["media"] as? [Any] {
+for item in arr {
+if let s = item as? String { out.append(s)}
+else if let d = item as? [String: Any] {
+let p = d.str("relay_path", "url", "path")
+if!p.isEmpty { out.append(p)}
+}
+}
+}
+return Array(Set(out))
+}
+private func dedupMsgs(_ msgs: [Msg]) -> [Msg] {
+var seen = Set<String>(); var out: [Msg] = []
+for m in msgs {
+let k = m.id + "|" + m.role + "|" + m.text
+if seen.insert(k).inserted { out.append(m)}
+}
+return out
+}
+
+func sendChat(_ a: RelayAccount, text: String, image: Data?) async {
+let sid = appSessionId(a)
+var list = chatMessages[a.id]?? []
+list.append(Msg(id: UUID().uuidString, role: "user", text: text,
+accountKey: a.id, sessionId: sid))
+chatMessages[a.id] = list
+replying.insert(a.id)
+var body: [String: Any] = ["session_id": sid, "message": text]
+if let image {
+body["items"] = [["type": "image", "mime_type": "image/jpeg",
+"data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
+}
+let (code, obj) = await api(a.endpoint, "POST", "/api/accounts/\(a.accountId)/send", body: body)
+if code!= 200 {
+replying.remove(a.id)
+showToast(obj.str("error").isEmpty? "发送失败，检查中转连接": obj.str("error"))
+}
+}
+
+// MARK: 群聊
+func ensureGroup() async {
+// 群建在成员最多的分片（AWS 优先）
+for ep in Self.endpoints {
+let members = accounts.filter { $0.endpoint == ep.key}
+guard members.count >= 1, tokens[ep.key]!= nil else { continue}
+let (code, obj) = await api(ep.key, "GET", "/api/groups")
+if code == 200, let g = obj.arr("groups").first {
+groupId = g.str("id"); groupEndpoint = ep.key
+await loadGroupMessages()
+return
+}
+if code == 200 {
+let (c2, o2) = await api(ep.key, "POST", "/api/groups",
+body: ["name": "群聊", "member_account_ids": members.map { $0.accountId}])
+if c2 == 200 || c2 == 201 {
+groupId = o2.dict("group").str("id"); groupEndpoint = ep.key
+return
+}
+}
+}
+}
+func loadGroupMessages() async {
+guard!groupId.isEmpty else { return}
+let (code, obj) = await api(groupEndpoint, "GET", "/api/groups/\(groupId)/messages?limit=100")
+guard code == 200 else { return}
+var msgs: [Msg] = []
+for m in obj.arr("messages") {
+let aid = m.str("account_id")
+let key = accounts.first { $0.accountId == aid}?.id?? ""
+msgs.append(Msg(id: m.str("id").isEmpty? UUID().uuidString: m.str("id"),
+role: m.str("role").isEmpty? "assistant": m.str("role"),
+text: m.str("text"), accountKey: key,
+sessionId: m.str("session_id"), mediaPaths: mediaPaths(m)))
+}
+groupMessages = dedupMsgs(msgs)
+}
+func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
+guard!groupId.isEmpty else { showToast("群还没建好，先添加账号"); return}
+groupMessages.append(Msg(id: UUID().uuidString, role: "user", text: text,
+accountKey: "", sessionId: ""))
+var body: [String: Any] = ["message": text]
+if let mention { body["mentions"] = [mention.accountId]; replying.insert(mention.id)}
+else { accounts.filter { $0.endpoint == groupEndpoint}.forEach { replying.insert($0.id)}}
+if let image {
+body["items"] = [["type": "image", "mime_type": "image/jpeg",
+"data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
+}
+let (code, obj) = await api(groupEndpoint, "POST", "/api/groups/\(groupId)/send", body: body)
+if code!= 200 {
+replying = []
+showToast(obj.str("error").isEmpty? "群发失败": obj.str("error"))
+}
+}
+
+// MARK: 账号添加（邮箱验证码）
+func addAccount(email: String) async -> (accountId: String, endpoint: String, error: String) {
+for ep in Self.endpoints where tokens[ep.key]!= nil {
+let (c1, o1) = await api(ep.key, "POST", "/api/accounts",
+body: ["email": email, "name": ""])
+guard c1 == 200 || c1 == 201 else { continue}
+let aid = o1.dict("account").str("id")
+if aid.isEmpty { continue}
+let (c2, o2) = await api(ep.key, "POST", "/api/accounts/\(aid)/login/start",
+body: ["email": email])
+if c2 == 200 { return (aid, ep.key, "")}
+return (aid, ep.key, o2.str("error").isEmpty? "验证码发送失败": o2.str("error"))
+}
+return ("", "", "中转没连上，先配对")
+}
+func confirmAccount(endpoint: String, accountId: String, code: String) async -> (candidates: [[String: Any]], error: String) {
+let (c, o) = await api(endpoint, "POST", "/api/accounts/\(accountId)/login/confirm",
+body: ["code": code])
+if c == 200 {
+if o.bool("needs_selection") { return (o.arr("candidates"), "")}
+await refreshAll(); return ([], "")
+}
+return ([], o.str("error").isEmpty? "验证码不对或过期": o.str("error"))
+}
+func selectAccount(endpoint: String, accountId: String, candidateId: String) async {
+_ = await api(endpoint, "POST", "/api/accounts/\(accountId)/login/select",
+body: ["account_id": candidateId])
+await refreshAll()
+}
+func deleteAccount(_ a: RelayAccount) async {
+_ = await api(a.endpoint, "DELETE", "/api/accounts/\(a.accountId)")
+await refreshAll()
+}
+func reconnect(_ a: RelayAccount) async {
+showToast("正在重连 \(a.displayName)…")
+_ = await api(a.endpoint, "POST", "/api/accounts/\(a.accountId)/connect", body: [:])
+await refreshAll()
+}
+
+// MARK: 批准卡
+func decide(_ ap: Approval, decision: String) async {
+guard let a = accounts.first(where: { $0.id == ap.accountKey}) else { return}
+let (code, obj) = await api(a.endpoint, "POST",
+"/api/accounts/\(a.accountId)/approvals/\(ap.approvalId)/decide",
+body: ["decision": decision])
+if code == 200 {
+approvals.removeAll { $0.id == ap.id}
+showToast("已处理，只对 \(a.displayName) 生效")
+} else {
+showToast(obj.str("error").isEmpty? "批准回传失败，去官方 App 点": obj.str("error"))
+}
+}
+
+// MARK: 空间 / 旁聊删除、消息清理
+func deleteSpace(_ s: SpaceItem) async {
+hiddenSpaces.insert(s.id)
+UserDefaults.standard.set(Array(hiddenSpaces), forKey: "hiddenSpaces")
+spaces.removeAll { $0.id == s.id}
+let sid = s.id.split(separator: "|", maxSplits: 1).last.map(String.init)?? ""
+_ = await api(s.endpoint, "DELETE", "/api/spaces/\(sid)")
+showToast("已删除空间「\(s.name)」")
+}
+func deleteSession(_ s: SessionInfo) async {
+hiddenSessions.insert(s.id)
+UserDefaults.standard.set(Array(hiddenSessions), forKey: "hiddenSessions")
+sessions.removeAll { $0.id == s.id}
+if let a = accounts.first(where: { $0.id == s.accountKey}) {
+_ = await api(a.endpoint, "DELETE",
+"/api/accounts/\(a.accountId)/sessions/\(s.sessionId)")
+}
+showToast("已删除旁聊「\(s.title)」")
+}
+func clearMessages() async {
+chatMessages = [:]; groupMessages = []; seenFinal = []
+for ep in Self.endpoints where tokens[ep.key]!= nil {
+_ = await api(ep.key, "DELETE", "/api/messages")
+}
+showToast("消息已清理")
+}
+
+// MARK: 任务
+func publishTask(title: String, account: RelayAccount?) async {
+let item = TaskItem(id: UUID().uuidString, title: title, status: "进行中",
+accountKey: account?.id?? "")
+tasks.insert(item, at: 0); saveTasks()
+if let account {
+_ = await api(account.endpoint, "POST", "/api/tasks",
+body: ["account_id": account.accountId, "title": title])
+await sendChat(account, text: "\(title)", image: nil)
+} else if!groupId.isEmpty {
+_ = await api(groupEndpoint, "POST", "/api/tasks",
+body: ["group_id": groupId, "title": title])
+await sendGroup(text: "\(title)", mention: nil, image: nil)
+}
+showToast("任务已发布")
+}
+func saveTasks() {
+if let d = try? JSONEncoder().encode(tasks) {
+UserDefaults.standard.set(d, forKey: "tasks")
+}
+}
+func deleteTask(_ t: TaskItem) {
+tasks.removeAll { $0.id == t.id}; saveTasks()
+}
+
+// MARK: 事件流（断线自动重连）
+private func connectWS(_ ep: String) {
+guard wsTasks[ep] == nil, let token = tokens[ep] else { return}
+let wsBase = base(ep).replacingOccurrences(of: "https://", with: "wss://")
+guard let url = URL(string: "\(wsBase)/api/events?token=\(token)") else { return}
+let task = URLSession.shared.webSocketTask(with: url)
+wsTasks[ep] = task
+task.resume()
+receiveWS(ep, task)
+// 保活 ping
+Task { [weak self] in
+while let self, self.wsTasks[ep] === task {
+try? await Task.sleep(nanoseconds: 25_000_000_000)
+task.sendPing { _ in}
+}
+}
+}
+private func receiveWS(_ ep: String, _ task: URLSessionWebSocketTask) {
+task.receive { [weak self] result in
+Task { @MainActor in
+guard let self else { return}
+switch result {
+case.success(let msg):
+if case.string(let s) = msg,
+let d = s.data(using:.utf8) {
+self.handleEvent(ep, jsonObject(d))
+}
+self.receiveWS(ep, task)
+case.failure:
+self.wsTasks[ep] = nil
+try? await Task.sleep(nanoseconds: 3_000_000_000)
+self.connectWS(ep)
+await self.refreshAll()
+}
+}
+}
+}
+
+private func handleEvent(_ ep: String, _ e: [String: Any]) {
+let type = e.str("type")
+let aid = e.str("account_id")
+let accountKey = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id?? "\(ep)|\(aid)"
+let sessionId = e.str("session_id")
+let payload = e.dict("payload")
+switch type {
+case "delta.text_append":
+replying.insert(accountKey)
+appendStream(accountKey: accountKey, sessionId: sessionId,
+groupId: e.str("group_id"), text: payload.str("text"))
+case "delta.message_done":
+if payload.bool("commentary") { return}
+replying.remove(accountKey)
+finishStream(accountKey: accountKey, sessionId: sessionId,
+groupId: e.str("group_id"), payload: payload)
+markTaskDone(accountKey)
+case "media", "delta.presentation":
+let path = payload.str("relay_path", "url")
+if!path.isEmpty { attachMedia(accountKey: accountKey, sessionId: sessionId,
+groupId: e.str("group_id"), path: path)}
+case "approvals.snapshot":
+parseApprovals(accountKey: accountKey, payload: payload)
+case "approvals.decided":
+approvals.removeAll { $0.accountKey == accountKey}
+case "account.status":
+Task { await refreshAll()}
+case "sessions.updated":
+Task { await refreshSessions()}
+case "task.status":
+let st = payload.str("status")
+if st == "completed" || st == "done" { markTaskDone(accountKey)}
+default:
+break
+}
+}
+
+private func isGroupEvent(_ gid: String) -> Bool {!gid.isEmpty}
+private func appendStream(accountKey: String, sessionId: String, groupId: String, text: String) {
+guard!text.isEmpty else { return}
+let key = accountKey + "|" + sessionId + "|" + groupId
+if isGroupEvent(groupId) {
+if let mid = streamMsgId[key],
+let i = groupMessages.firstIndex(where: { $0.id == mid}) {
+groupMessages[i].text += text
+} else {
+let m = Msg(id: UUID().uuidString, role: "assistant", text: text,
+accountKey: accountKey, sessionId: sessionId, done: false)
+streamMsgId[key] = m.id; groupMessages.append(m)
+}
+} else {
+var list = chatMessages[accountKey]?? []
+if let mid = streamMsgId[key], let i = list.firstIndex(where: { $0.id == mid}) {
+list[i].text += text
+} else {
+let m = Msg(id: UUID().uuidString, role: "assistant", text: text,
+accountKey: accountKey, sessionId: sessionId, done: false)
+streamMsgId[key] = m.id; list.append(m)
+}
+chatMessages[accountKey] = list
+}
+}
+private func finishStream(accountKey: String, sessionId: String, groupId: String, payload: [String: Any]) {
+let text = payload.str("text")
+let mid = payload.str("message_id")
+// 去重：同一 message_id 或同账号同文只收一次
+let fingerprint = mid.isEmpty? "\(accountKey)|\(sessionId)|\(text)": mid
+let key = accountKey + "|" + sessionId + "|" + groupId
+let streamId = streamMsgId[key]
+streamMsgId[key] = nil
+if seenFinal.contains(fingerprint) {
+// 重复 final：去掉流式占位，不再追加
+if isGroupEvent(groupId) {
+if let streamId { groupMessages.removeAll { $0.id == streamId}}
+} else if let streamId {
+chatMessages[accountKey]?.removeAll { $0.id == streamId}
+}
+return
+}
+seenFinal.insert(fingerprint)
+let media = mediaPaths(payload)
+if isGroupEvent(groupId) {
+if let streamId, let i = groupMessages.firstIndex(where: { $0.id == streamId}) {
+if!text.isEmpty { groupMessages[i].text = text}
+groupMessages[i].done = true
+groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
+} else if!text.isEmpty ||!media.isEmpty {
+groupMessages.append(Msg(id: mid.isEmpty? UUID().uuidString: mid,
+role: "assistant", text: text, accountKey: accountKey,
+sessionId: sessionId, mediaPaths: media))
+}
+groupMessages = dedupMsgs(groupMessages)
+} else {
+var list = chatMessages[accountKey]?? []
+if let streamId, let i = list.firstIndex(where: { $0.id == streamId}) {
+if!text.isEmpty { list[i].text = text}
+list[i].done = true
+list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
+} else if!text.isEmpty ||!media.isEmpty {
+list.append(Msg(id: mid.isEmpty? UUID().uuidString: mid,
+role: "assistant", text: text, accountKey: accountKey,
+sessionId: sessionId, mediaPaths: media))
+}
+chatMessages[accountKey] = dedupMsgs(list)
+}
+}
+private func attachMedia(accountKey: String, sessionId: String, groupId: String, path: String) {
+if isGroupEvent(groupId) {
+if let i = groupMessages.lastIndex(where: { $0.accountKey == accountKey}) {
+if!groupMessages[i].mediaPaths.contains(path) {
+groupMessages[i].mediaPaths.append(path)
+}
+}
+} else if var list = chatMessages[accountKey],
+let i = list.lastIndex(where: { $0.role == "assistant"}) {
+if!list[i].mediaPaths.contains(path) { list[i].mediaPaths.append(path)}
+chatMessages[accountKey] = list
+}
+Task { await loadMedia(accountKey: accountKey, path: path)}
+}
+private func parseApprovals(accountKey: String, payload: [String: Any]) {
+var cards: [Approval] = []
+let rawList = payload.arr("approvals").isEmpty? payload.arr("cards"): payload.arr("approvals")
+for c in rawList {
+let aid = c.str("id", "approval_id"); if aid.isEmpty { continue}
+var opts: [(String, String)] = []
+for o in c.arr("options") {
+let d = o.str("decision", "value", "id")
+if!d.isEmpty { opts.append((d, o.str("label").isEmpty? d: o.str("label")))}
+}
+if opts.isEmpty { opts = [("allow_once", "批准"), ("deny_once", "拒绝")]}
+cards.append(Approval(id: "\(accountKey)|\(aid)", accountKey: accountKey,
+approvalId: aid,
+title: c.str("title").isEmpty? "批准请求": c.str("title"),
+detail: c.str("detail", "description", "summary"),
+options: opts))
+}
+approvals.removeAll { $0.accountKey == accountKey}
+approvals.append(contentsOf: cards)
+}
+private func markTaskDone(_ accountKey: String) {
+if let i = tasks.firstIndex(where: { $0.status == "进行中" &&
+($0.accountKey == accountKey || $0.accountKey.isEmpty)}) {
+tasks[i].status = "已完成"; saveTasks()
+}
+}
+}

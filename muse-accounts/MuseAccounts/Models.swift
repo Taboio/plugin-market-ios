@@ -1,59 +1,6 @@
 import Foundation
 import Security
 
-struct ProxyConfig: Codable, Equatable {
-    var type: String = "none" // none / http / socks5
-    var host: String = ""
-    var port: Int = 0
-    var username: String = ""
-    var password: String = ""
-}
-
-struct Account: Codable, Identifiable, Equatable {
-    var id: String = UUID().uuidString
-    var email: String = ""
-    var displayName: String = ""      // Muse 名称（/identity 同步）
-    var avatarPath: String = ""       // 本地缓存头像文件名
-    var themeColor: String = ""
-    var cookies: [String: String] = [:]
-    var vmId: String = ""
-    var groupSessionId: String = ""   // 群聊专用旁聊
-    var proxy: ProxyConfig = ProxyConfig()
-    var name: String { displayName.isEmpty ? email : displayName }
-}
-
-struct ChatSessionInfo: Identifiable, Equatable {
-    var id: String
-    var title: String
-    var isPrimary: Bool
-    var unread: Int
-}
-
-struct ChatMessage: Identifiable, Equatable {
-    var id: String = UUID().uuidString
-    var role: String // user / assistant / system
-    var text: String = ""
-    var accountId: String = "" // 群聊归属
-    var time: Date = Date()
-    var imageData: Data?
-    var fileName: String = ""
-    var fileData: Data?
-    var done: Bool = true
-    var commentary: Bool = false
-}
-
-struct ApprovalCard: Identifiable, Equatable {
-    var id: String
-    var accountId: String
-    var title: String
-    var detail: String
-    var options: [(decision: String, label: String)] = []
-    var rawJSON: String = ""
-    static func == (a: ApprovalCard, b: ApprovalCard) -> Bool {
-        a.id == b.id && a.accountId == b.accountId && a.title == b.title
-    }
-}
-
 enum Keychain {
     static func save(_ key: String, _ data: Data) {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
@@ -93,4 +40,73 @@ extension Dictionary where Key == String, Value == Any {
     }
     func dict(_ key: String) -> [String: Any] { self[key] as? [String: Any] ?? [:] }
     func arr(_ key: String) -> [[String: Any]] { self[key] as? [[String: Any]] ?? [] }
+    func num(_ key: String) -> Double {
+        if let v = self[key] as? Double { return v }
+        if let v = self[key] as? Int { return Double(v) }
+        if let v = self[key] as? String { return Double(v) ?? 0 }
+        return 0
+    }
+    func bool(_ key: String) -> Bool {
+        if let v = self[key] as? Bool { return v }
+        if let v = self[key] as? Int { return v != 0 }
+        return false
+    }
+}
+
+struct RelayAccount: Identifiable, Equatable {
+    var id: String          // endpoint|accountId
+    var accountId: String
+    var endpoint: String    // aws / cf
+    var name: String
+    var email: String
+    var status: String
+    var avatarRelayPath: String
+    var themeColor: String
+    var displayName: String { name.isEmpty ? email : name }
+    var online: Bool { status == "connected" || status == "logged_in" || status == "subscribed" }
+}
+
+struct Msg: Identifiable, Equatable {
+    var id: String
+    var role: String        // user / assistant
+    var text: String
+    var accountKey: String  // 归属账号（群聊）
+    var sessionId: String
+    var mediaPaths: [String] = []
+    var time: Date = Date()
+    var done: Bool = true
+}
+
+struct SessionInfo: Identifiable, Equatable {
+    var id: String          // accountKey|sessionId
+    var accountKey: String
+    var sessionId: String
+    var title: String
+    var isPrimary: Bool
+    var unread: Int
+}
+
+struct Approval: Identifiable, Equatable {
+    var id: String          // accountKey|approvalId
+    var accountKey: String
+    var approvalId: String
+    var title: String
+    var detail: String
+    var options: [(decision: String, label: String)] = []
+    static func == (a: Approval, b: Approval) -> Bool { a.id == b.id && a.title == b.title }
+}
+
+struct TaskItem: Identifiable, Equatable, Codable {
+    var id: String
+    var title: String
+    var status: String      // 进行中 / 已完成 / 失败
+    var accountKey: String
+    var time: Date = Date()
+}
+
+struct SpaceItem: Identifiable, Equatable {
+    var id: String
+    var name: String
+    var desc: String
+    var endpoint: String
 }
