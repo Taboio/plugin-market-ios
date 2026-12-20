@@ -136,6 +136,8 @@ struct RootView: View {
     var body: some View {
         ZStack {
             BgView(name: tabs[tab].3)
+                .id(tabs[tab].3)
+                .transaction { $0.animation = nil }
             VStack(spacing: 0) {
                 header
                 Group {
@@ -148,6 +150,7 @@ struct RootView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .transaction { $0.animation = nil }
                 tabBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -159,7 +162,7 @@ struct RootView: View {
                         .padding(.horizontal, 18).padding(.vertical, 11)
                         .background(Theme.chip)
                         .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
-                        .padding(.bottom, 92)
+                        .padding(.bottom, 80)
                 }.transition(.opacity)
             }
             if store.paired, let card = store.approvals.first(where: { $0.id != hiddenApprovalId }) {
@@ -212,7 +215,7 @@ struct RootView: View {
             let w = (geo.size.width - 12) / 5
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.grad)
-                    .frame(width: w)
+                    .frame(width: w, height: 52)
                     .shadow(color: Theme.cyan.opacity(0.55), radius: 12, y: 4)
                     .offset(x: 6 + w * CGFloat(tab))
                     .animation(.spring(response: 0.38, dampingFraction: 0.72), value: tab)
@@ -230,15 +233,19 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 6)
             }
-            .frame(height: 64)
-            .background(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(height: 60)
+            .background(
+                ZStack {
+                    Capsule().fill(Theme.bg.opacity(0.94))
+                    Capsule().fill(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
+                })
             .clipShape(Capsule())
             .overlay(Capsule().stroke(Theme.line))
             .shadow(color: Theme.shadow, radius: 16, y: 6)
         }
-        .frame(height: 64)
+        .frame(height: 60)
         .padding(.horizontal, 14)
-        .padding(.bottom, 16)
+        .padding(.bottom, 8)
     }
 }
 
@@ -331,7 +338,7 @@ struct MessagesPage: View {
                         .foregroundColor(Theme.muted).lineLimit(1)
                 }
                 Spacer()
-                Text(a.endpoint == "aws" ? "AWS" : "CF")
+                Text("AWS")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
             }
             .padding(15).contentShape(Rectangle())
@@ -557,7 +564,11 @@ struct Composer: View {
             }
         }
         .padding(7)
-        .background(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
+        .background(
+            ZStack {
+                RoundedRectangle(cornerRadius: 28).fill(Theme.bg.opacity(0.94))
+                RoundedRectangle(cornerRadius: 28).fill(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
+            })
         .clipShape(RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.line))
         .shadow(color: Theme.shadow, radius: 14, y: 6)
@@ -658,7 +669,8 @@ struct ChatPage: View {
                                 .onDisappear { atBottom = false }
                         }.padding(.horizontal, 16)
                     }
-                    .onChange(of: store.chatMessages[listKey]?.count) { _, _ in
+                    .onChange(of: (store.chatMessages[listKey]?.count ?? 0) * 100000
+                        + (store.chatMessages[listKey]?.last?.text.count ?? 0)) { _, _ in
                         let last = store.chatMessages[listKey]?.last
                         guard atBottom || last?.role == "user" else { return }
                         DispatchQueue.main.async {
@@ -676,7 +688,7 @@ struct ChatPage: View {
                     atBottom = true
                     Task { await store.sendChat(account, text: t, image: img, sessionId: sessionId) }
                 }
-                .padding(.horizontal, 14).padding(.bottom, 16).padding(.top, 4)
+                .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
             }
             .ignoresSafeArea(.container, edges: .bottom)
         }
@@ -739,7 +751,8 @@ struct GroupPage: View {
                             .onDisappear { atBottom = false }
                     }.padding(.horizontal, 16)
                 }
-                .onChange(of: store.groupMessages.count) { _, _ in
+                .onChange(of: store.groupMessages.count * 100000
+                    + (store.groupMessages.last?.text.count ?? 0)) { _, _ in
                     guard atBottom || store.groupMessages.last?.role == "user" else { return }
                     DispatchQueue.main.async {
                         proxy.scrollTo("group-bottom", anchor: .bottom)
@@ -808,11 +821,9 @@ struct AccountsPage: View {
                 sectionTitle("连接方式")
                 GlassCard {
                     VStack(spacing: 0) {
-                        infoRow("中转服务器", "多号同时在线走 AWS，断线自动重连", "AWS 主力")
+                        infoRow("中转服务器", "全部账号走 AWS 中转，断线自动重连", "AWS")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         infoRow("登录方式", "邮箱验证码登录，不存密码", "验证码")
-                        Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
-                        infoRow("中转服务器", "全部账号走 AWS 中转", "AWS")
                     }
                 }
             }
@@ -1039,12 +1050,10 @@ struct SpaceDetailView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("所属账号：\(accountName)").foregroundColor(Theme.ink)
-                        Text("状态：\(space.status.isEmpty ? "已建好" : space.status)")
+                        Text("状态：\(space.status == "completed" || space.status.isEmpty ? "已建好" : space.status)")
                             .foregroundColor(Theme.muted)
-                        if !space.assetId.isEmpty {
-                            Text("空间编号：\(String(space.assetId.suffix(12)))")
-                                .font(.system(size: 13)).foregroundColor(Theme.faint)
-                        }
+                        Text("中转：AWS")
+                            .font(.system(size: 13)).foregroundColor(Theme.faint)
                     }.font(.system(size: 15)).padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -1256,7 +1265,7 @@ struct MePage: View {
                         }.padding(15)
                     }
                 }
-                Text("叠号Muse 2.2.2 · AWS 中转")
+                Text("叠号Muse 2.2.3 · AWS 中转")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
                     .frame(maxWidth: .infinity).padding(.top, 18)
             }

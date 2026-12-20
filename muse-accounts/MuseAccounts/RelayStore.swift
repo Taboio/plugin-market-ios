@@ -29,6 +29,10 @@ static let endpoints: [(key: String, label: String, base: String)] = [
 @Published var groupId = ""
 @Published var groupEndpoint = "aws"
 var groupIdsByEndpoint: [String: String] = [:] // 每分片一个群，跨分片并行派发
+var historyGroupIds: [String: [String]] = [:] // 成员为当前账号子集的旧群，历史合并显示（加号后历史不丢）
+var pendingGroupAccounts = Set<String>() // 群发在途账号，事件没带 group_id 时靠它归群
+private var streamLastChunk: [String: String] = [:]
+private var avatarPathByAccount: [String: String] = [:]
 var accountAliases: [String: String] = [:] // ep|aid -> 可见账号 id（同邮箱双分片映射，防群头像名字对不上）
 
 private var tokens: [String: String] = [:] // endpoint -> token
@@ -142,7 +146,10 @@ tick += 1
 await self.loadGroupMessages()
 if let ac = self.activeChat { await self.loadChat(ac.account, sessionId: ac.sessionId, markRead: false) }
 await self.refreshSessions()
-if tick % 5 == 0 { await self.refreshSpaces(scan: false) }
+if tick % 5 == 0 {
+await self.refreshAccounts()
+await self.refreshSpaces(scan: false)
+}
 }
 }
 }
@@ -151,13 +158,23 @@ func refreshAll() async {
 if refreshing { return }
 refreshing = true
 defer { refreshing = false }
+await refreshAccounts()
+await ensureGroup()
+await refreshSessions()
+for a in accounts { await loadChat(a, markRead: false) }
+await refreshSpaces()
+await refreshMemory()
+await refreshApprovals()
+for a in accounts { await loadAvatar(a)}
+}
+func refreshAccounts() async {
 var all: [RelayAccount] = []
-var label = "未连接"; var ok = false
+var label = paired ? "AWS 中转 · 连接中" : "未连接"; var ok = false
 for ep in Self.endpoints {
 guard tokens[ep.key] != nil else { continue}
 let (code, obj) = await api(ep.key, "GET", "/api/accounts")
 if code == 200 {
-if !ok { label = "\(ep.label) · 已连接"; ok = true}
+if !ok { label = "AWS 中转 · 已连接"; ok = true}
 for a in obj.arr("accounts") {
 let aid = a.str("id"); if aid.isEmpty { continue}
 all.append(RelayAccount(
@@ -182,12 +199,6 @@ accountAliases[a.id] = v.id
 }
 }
 relayLabel = label; relayOK = ok
-await ensureGroup()
-await refreshSessions()
-for a in accounts { await loadChat(a, markRead: false) }
-await refreshSpaces()
-await refreshMemory()
-await refreshApprovals()
 for a in accounts { await loadAvatar(a)}
 }
 
@@ -211,6 +222,8 @@ isPrimary: s.bool("is_primary"),
 unread: displayUnread(key: key, server: Int(s.num("unread_count"))), serverUnread: Int(s.num("unread_count"))))
 }
 }
+var seenIds = Set<String>()
+out = out.filter { seenIds.insert($0.id).inserted }
 if !out.isEmpty || sessions.isEmpty { sessions = out }
 }
 
@@ -228,9 +241,11 @@ if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].unread = 
 }
 func refreshSpaces(scan: Bool = true) async {
 var out: [SpaceItem] = []
+var gotOK = false
 for ep in Self.endpoints where tokens[ep.key] != nil {
 let (code, obj) = await api(ep.key, "GET", scan ? "/api/spaces?scan=1" : "/api/spaces")
 guard code == 200 else { continue}
+gotOK = true
 for s in obj.arr("spaces") {
 let sid = s.str("id", "slug", "asset_id"); if sid.isEmpty { continue}
 let key = "\(ep.key)|\(sid)"
@@ -241,21 +256,32 @@ let aname = acct?.displayName ?? ""
 let sdesc = s.str("summary", "desc")
 let sname = s.str("name", "title")
 let asset = s.str("asset_id", "slug")
+// 构建完成事件不是空间：没名字没简介没链接的 web-artifact 记录直接过滤，防一排假空间
+if sname.isEmpty && sdesc.isEmpty && s.str("url", "href", "link").isEmpty
+&& (asset.hasPrefix("web-artifact") || asset.isEmpty) { continue }
 let dedupKey = "\(ep.key)|\(aid)|\(asset.isEmpty ? sid : asset)"
 if hiddenSpaces.contains(dedupKey) || out.contains(where: { $0.id == dedupKey }) { continue }
 let sessTitle = sessions.first { $0.accountKey == (acct?.id ?? "") && $0.sessionId == s.str("session_id") }?.title ?? ""
 let created = s.num("created_at")
 let dateText: String = created > 0 ? { let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: Date(timeIntervalSince1970: created > 1e12 ? created / 1000 : created)) }() : ""
 let fallbackName = (!sessTitle.isEmpty && sessTitle != "WhatsApp" && sessTitle != "旁聊") ? "\(sessTitle) · 空间" : (aname.isEmpty ? "空间 \(dateText)" : "\(aname) 的空间 \(dateText)")
-out.append(SpaceItem(id: dedupKey,
-name: sname.isEmpty ? fallbackName : sname,
+let slugName = (!asset.isEmpty && !asset.contains("web-artifact")
+&& asset.range(of: "^[a-z0-9][a-z0-9-]{2,60}$", options: .regularExpression) != nil
+&& asset.range(of: "[0-9a-f]{8}-[0-9a-f-]{27,}", options: .regularExpression) == nil)
+? asset : ""
+var shownName = sname.isEmpty ? (slugName.isEmpty ? fallbackName : slugName) : sname
+if out.contains(where: { $0.name == shownName }) {
+shownName += " · \(String(asset.suffix(4)))"
+}
+out.append(SpaceItem(id: dedupKey, serverId: sid,
+name: shownName,
 desc: sdesc.isEmpty ? "已建好 · 点开查看" : sdesc, endpoint: ep.key,
 url: s.str("url", "href", "link"), assetId: asset,
 accountKey: acct?.id ?? "", sessionId: s.str("session_id"),
 status: s.str("status")))
 }
 }
-if !out.isEmpty || spaces.isEmpty { spaces = out }
+if gotOK || !out.isEmpty { spaces = out }
 }
 
 func refreshMemory() async {
@@ -292,8 +318,11 @@ parseApprovals(accountKey: a.id, payload: ["approvals": st.arr("approvals")])
 
 // MARK: 头像 / 媒体
 func loadAvatar(_ a: RelayAccount) async {
-guard !a.avatarRelayPath.isEmpty, avatarCache[a.id] == nil else { return}
-if let d = await apiData(a.endpoint, a.avatarRelayPath) { avatarCache[a.id] = d}
+guard !a.avatarRelayPath.isEmpty else { return}
+if avatarCache[a.id] != nil && avatarPathByAccount[a.id] == a.avatarRelayPath { return }
+if let d = await apiData(a.endpoint, a.avatarRelayPath) {
+avatarCache[a.id] = d; avatarPathByAccount[a.id] = a.avatarRelayPath
+}
 }
 func mediaPlayerItem(accountKey: String, path: String) -> AVPlayerItem? {
 guard let a = accounts.first(where: { $0.id == accountKey }),
@@ -423,6 +452,11 @@ if out[out.count - 1].mediaPaths.isEmpty { out[out.count - 1].mediaPaths = m.med
 continue
 }
 if out.contains(where: { $0.id == m.id }) { continue }
+// 非相邻重复（群里被别人回复隔开的历史+定稿各一份）：同账号同文且时间接近只留一条
+if !m.text.isEmpty, out.contains(where: {
+$0.role == m.role && $0.accountKey == m.accountKey && $0.text == m.text
+&& abs($0.time.timeIntervalSince(m.time)) < 120
+}) { continue }
 out.append(m)
 }
 return out
@@ -474,9 +508,10 @@ replying.remove(a.id)
 await refreshSessions()
 }
 }
-func pollGroup() {
+func pollGroup(targets: [RelayAccount]) {
 guard !polling.contains("group") else { return }
 polling.insert("group")
+let targetIds = Set(targets.map { $0.id })
 Task {
 defer { polling.remove("group") }
 let before = groupMessages.filter { $0.role == "assistant" }.count
@@ -484,9 +519,13 @@ for _ in 0..<75 {
 try? await Task.sleep(nanoseconds: 1_200_000_000)
 await loadGroupMessages()
 await refreshApprovals()
-if groupMessages.filter({ $0.role == "assistant" }).count > before && replying.isEmpty { break }
+let got = groupMessages.filter { $0.role == "assistant" }.count - before
+if got >= targets.count { break }
+if got > 0 && replying.intersection(targetIds).isEmpty { break }
 }
-replying = []
+// 只清群发这几个号，不误清单聊的正在回复
+for id in targetIds { replying.remove(id); pendingGroupAccounts.remove(id) }
+await loadGroupMessages()
 }
 }
 
@@ -500,6 +539,10 @@ guard !members.isEmpty, tokens[ep.key] != nil else { continue}
 let want = Set(members.map { $0.accountId})
 let (code, obj) = await api(ep.key, "GET", "/api/groups")
 guard code == 200 else { continue }
+historyGroupIds[ep.key] = obj.arr("groups").filter {
+let ms = Set($0.arr("members").map { $0.str("account_id")})
+return !ms.isEmpty && ms.isSubset(of: want)
+}.map { $0.str("id") }
 if let g = obj.arr("groups").first(where: {
 Set($0.arr("members").map { $0.str("account_id")}) == want
 }) {
@@ -509,6 +552,7 @@ let (c2, o2) = await api(ep.key, "POST", "/api/groups",
 body: ["name": "群聊", "member_account_ids": members.map { $0.accountId}])
 if c2 == 200 || c2 == 201 {
 groupIdsByEndpoint[ep.key] = o2.dict("group").str("id")
+historyGroupIds[ep.key, default: []].append(o2.dict("group").str("id"))
 }
 }
 }
@@ -521,10 +565,15 @@ await loadGroupMessages()
 }
 func loadGroupMessages() async {
 var msgs: [Msg] = []
-let groupSources = groupIdsByEndpoint["aws"] != nil ? ["aws": groupIdsByEndpoint["aws"]!] : groupIdsByEndpoint
-for (ep, gid) in groupSources {
+// 合并旧群历史（加号前 2 人群等）+ 当前群，按落库时间排，历史不丢、顺序不跳
+var sources: [(String, String)] = []
+for (ep, gids) in historyGroupIds { for gid in gids { sources.append((ep, gid)) } }
+if sources.isEmpty {
+for (ep, gid) in groupIdsByEndpoint { sources.append((ep, gid)) }
+}
+for (ep, gid) in sources {
 let (code, obj) = await api(ep, "GET", "/api/groups/\(gid)/messages?limit=500")
-guard code == 200 else { continue }
+guard code == 200 else { continue}
 for m in obj.arr("messages") {
 let aid = m.str("account_id")
 let key = aid.isEmpty ? "" : resolveKey(ep, aid)
@@ -544,7 +593,10 @@ if learned {
 UserDefaults.standard.set(Array(knownGroupSessions), forKey: "knownGroupSessions")
 sessions.removeAll { knownGroupSessions.contains($0.id) }
 }
-// 顺序以服务端落库序为准，本地未落库的按原相对序追加，不按时间重排（防乱序跳动）
+msgs = msgs.enumerated().sorted {
+if $0.element.time != $1.element.time { return $0.element.time < $1.element.time }
+return $0.offset < $1.offset
+}.map { $0.element }
 let cleaned = dedupMsgs(msgs)
 let local = groupMessages.filter { l in
 let lt = Self.normalizeText(l.text)
@@ -555,7 +607,11 @@ let ct = Self.normalizeText(c.text)
 return !lt.isEmpty && !ct.isEmpty && (ct == lt || ct.hasPrefix(lt) || lt.hasPrefix(ct))
 }
 }
-groupMessages = dedupMsgs(cleaned + local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 })
+let keptLocal = local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 }
+groupMessages = dedupMsgs((cleaned + keptLocal).enumerated().sorted {
+if $0.element.time != $1.element.time { return $0.element.time < $1.element.time }
+return $0.offset < $1.offset
+}.map { $0.element })
 }
 func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
 if groupIdsByEndpoint.isEmpty { await ensureGroup() }
@@ -564,7 +620,7 @@ groupMessages.append(Msg(id: UUID().uuidString, role: "user", text: text,
 accountKey: "", sessionId: ""))
 // @单选只派到该账号所在分片；不@则所有分片并行派发
 let targets = mention.map { [$0]} ?? accounts
-targets.forEach { replying.insert($0.id)}
+targets.forEach { replying.insert($0.id); pendingGroupAccounts.insert($0.id) }
 var anyOK = false; var lastError = ""
 for ep in Self.endpoints {
 let epTargets = targets.filter { $0.endpoint == ep.key}
@@ -576,13 +632,21 @@ body["items"] = [["type": "image", "mime_type": "image/jpeg",
 "data_base64": image.base64EncodedString(), "filename": "photo.jpg"]]
 }
 let (code, obj) = await api(ep.key, "POST", "/api/groups/\(gid)/send", body: body)
-if code == 200 { anyOK = true } else { lastError = obj.str("error")}
+if code == 200 {
+anyOK = true
+for r in obj.arr("results") where !r.bool("ok") {
+let k = resolveKey(ep.key, r.str("account_id"))
+replying.remove(k); pendingGroupAccounts.remove(k)
+lastError = r.str("error")
+}
+} else { lastError = obj.str("error")}
 }
 if !anyOK {
-replying = []
+for t in targets { replying.remove(t.id); pendingGroupAccounts.remove(t.id) }
 showToast(lastError.isEmpty ? "群发失败" : lastError)
 } else {
-pollGroup()
+if !lastError.isEmpty { showToast("有个号没发出去：\(lastError)") }
+pollGroup(targets: targets.filter { pendingGroupAccounts.contains($0.id) })
 }
 }
 
@@ -644,7 +708,8 @@ func deleteSpace(_ s: SpaceItem) async {
 hiddenSpaces.insert(s.id)
 UserDefaults.standard.set(Array(hiddenSpaces), forKey: "hiddenSpaces")
 spaces.removeAll { $0.id == s.id}
-let sid = s.id.split(separator: "|", maxSplits: 1).last.map(String.init) ?? ""
+let sid = s.serverId.isEmpty
+? (s.id.split(separator: "|").last.map(String.init) ?? "") : s.serverId
 _ = await api(s.endpoint, "DELETE", "/api/spaces/\(sid)")
 showToast("已删除空间「\(s.name)」")
 }
@@ -737,9 +802,16 @@ let type = e.str("type")
 let aid = e.str("account_id")
 let accountKey = resolveKey(ep, aid)
 let sessionId = e.str("session_id")
-let eventGroupId = e.str("group_id").isEmpty
-&& knownGroupSessions.contains("\(accountKey)|\(sessionId)")
-? groupId : e.str("group_id")
+let isKnownSide = sessions.contains { $0.accountKey == accountKey && $0.sessionId == sessionId }
+let eventGroupId = !e.str("group_id").isEmpty ? e.str("group_id")
+: (knownGroupSessions.contains("\(accountKey)|\(sessionId)")
+|| (pendingGroupAccounts.contains(accountKey) && !sessionId.isEmpty
+&& !isKnownSide
+&& accounts.first(where: { $0.id == accountKey }).map { sessionId != appSessionId($0) } ?? false))
+? groupId : ""
+if !eventGroupId.isEmpty && !sessionId.isEmpty {
+knownGroupSessions.insert("\(accountKey)|\(sessionId)")
+}
 let payload = e.dict("payload")
 switch type {
 case "delta.text_append":
@@ -795,11 +867,12 @@ private func appendStream(accountKey: String, sessionId: String, groupId: String
 guard !text.isEmpty else { return}
 // 累计快照型增量：新文已包含旧文就替换，不拼接（防每句两遍）
 func merged(_ old: String, _ new: String) -> String {
-if new.hasPrefix(old) { return new }
-if old.hasSuffix(new) { return old }
+if !old.isEmpty && new.hasPrefix(old) { return new }
 return old + new
 }
 let key = accountKey + "|" + sessionId + "|" + groupId
+if streamLastChunk[key] == text { return }
+streamLastChunk[key] = text
 if isGroupEvent(groupId) {
 if let mid = streamMsgId[key],
 let i = groupMessages.firstIndex(where: { $0.id == mid}) {
@@ -826,10 +899,12 @@ private func finishStream(accountKey: String, sessionId: String, groupId: String
 let text = Self.normalizeText(payload.str("text"))
 let mid = payload.str("message_id")
 // 去重：同一 message_id 或同账号同文只收一次
-let fingerprint = mid.isEmpty ? "\(accountKey)|\(sessionId)|\(text)" : mid
+let fingerprint = "\(accountKey)|" + (mid.isEmpty ? "\(sessionId)|\(text)" : mid)
 let key = accountKey + "|" + sessionId + "|" + groupId
 let streamId = streamMsgId[key]
 streamMsgId[key] = nil
+streamLastChunk[key] = nil
+if isGroupEvent(groupId) { pendingGroupAccounts.remove(accountKey) }
 if seenFinal.contains(fingerprint) {
 // 重复 final：去掉流式占位，不再追加
 if isGroupEvent(groupId) {

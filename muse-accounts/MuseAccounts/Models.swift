@@ -107,6 +107,7 @@ struct TaskItem: Identifiable, Equatable, Codable {
 
 struct SpaceItem: Identifiable, Equatable {
     var id: String
+    var serverId: String = ""
     var name: String
     var desc: String
     var endpoint: String
