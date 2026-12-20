@@ -38,7 +38,9 @@ struct RootView: View {
             default: MeTab()
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        // Tab 贴最底：不用 safeAreaInset（会被 Home 条安全区顶起约 34pt），
+        // 改 overlay + 忽略底部安全区，底边离屏底 8pt
+        .overlay(alignment: .bottom) {
             HStack(spacing: 4) {
                 tabItem(0, "消息", "message.fill")
                 tabItem(1, "群聊", "person.2.fill")
@@ -51,8 +53,9 @@ struct RootView: View {
             .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
             .padding(.horizontal, 16)
-            .padding(.bottom, 4)
+            .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
+            .ignoresSafeArea(.container, edges: .bottom)
         }
     }
     private func tabItem(_ i: Int, _ title: String, _ icon: String) -> some View {
@@ -480,7 +483,7 @@ struct ChatView: View {
                 Task { await runtime.send(sessionId: activeSessionId, text: t, image: img,
                                           wireText: wire) }
             }
-            .padding(.bottom, 84)
+            .padding(.bottom, 76)
         }
         .background(AmbientBackground())
         .navigationTitle(title)
@@ -578,6 +581,7 @@ struct GroupTab: View {
                         let t = text; text = ""
                         sendToAll(t, img)
                     }
+                    .padding(.bottom, 76)
                 }
             }
             .background(AmbientBackground())

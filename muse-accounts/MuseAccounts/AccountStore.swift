@@ -21,6 +21,8 @@ final class AccountRuntime: ObservableObject, Identifiable {
     private var refreshTask: Task<Void, Never>?
     private var manualOff = false
     private var reconnectAttempt = 0
+    private var subscribedKeys = Set<String>()   // 本条连接上已就绪的订阅（global/sessionId）
+    private var sendChains: [String: Task<Void, Never>] = [:]  // 每会话发送队列，串行排队
     let log: LogFn
 
     init(account: Account, log: @escaping LogFn) {
@@ -75,6 +77,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
                     guard let self, !self.manualOff else { return }
                     self.connected = false
                     self.replying = false
+                    self.subscribedKeys = []
                     self.status = "已断开，自动重连中…"
                     self.log("断线，自动重连")
                     self.ensureConnected()
@@ -92,6 +95,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 try await conn.connect(vmId: vm2, authToken: token2, notary: notary2)
             }
             self.conn = conn
+            subscribedKeys = []
             connected = true
             reconnectAttempt = 0
             status = "已连接"
@@ -130,6 +134,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
             self.log("令牌到期前主动续连")
             self.status = "续令牌重连中…"
             self.connected = false
+            self.subscribedKeys = []
             self.conn?.disconnect()
             self.ensureConnected()
         }
@@ -151,6 +156,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
             log("心跳无响应，自动重连")
             status = "连接假死，自动重连中…"
             connected = false
+            subscribedKeys = []
             conn.disconnect()
             ensureConnected()
         }
@@ -162,18 +168,37 @@ final class AccountRuntime: ObservableObject, Identifiable {
         refreshTask?.cancel(); refreshTask = nil
         pingTimer?.invalidate()
         conn?.disconnect(); conn = nil
+        subscribedKeys = []
         connected = false; replying = false; status = "未连接"
     }
 
-    func subscribe(sessionId: String?) async throws {
-        guard let conn else { return }
+    // 订阅就绪才算数：同一条连接重复订阅直接跳过，避免重复流互相干扰；
+    // 断线重连后 subscribedKeys 已清空，会重新订阅。
+    @discardableResult
+    func subscribe(sessionId: String?) async throws -> Int {
+        let key = sessionId ?? "global"
+        if subscribedKeys.contains(key) { return 200 }
+        guard let conn else { return 0 }
         var body: [String: Any] = ["capabilities": ["delta_stream", "chat_cancel"]]
         if let sessionId { body["session_id"] = sessionId }
-        let key = sessionId ?? "global"
         let status = try await conn.subscribe(path: "/chat/subscribe", body: body) { [weak self] data in
             Task { @MainActor in self?.feed(data, key: key) }
         }
+        if status == 200 { subscribedKeys.insert(key) }
         log("订阅 \(key) → \(status)")
+        return status
+    }
+
+    // 发消息前等连接+订阅就绪（全局订阅必备，会话订阅 404=新会话待创建，不拦）
+    private func waitReady(sessionId: String) async -> Bool {
+        ensureConnected()
+        for _ in 0..<60 where !connected {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        guard connected else { return false }
+        _ = try? await subscribe(sessionId: nil)
+        if !sessionId.isEmpty { _ = try? await subscribe(sessionId: sessionId) }
+        return connected && subscribedKeys.contains("global")
     }
 
     private func feed(_ data: Data, key: String) {
@@ -463,14 +488,36 @@ final class AccountRuntime: ObservableObject, Identifiable {
     }
 
     // text=界面显示原文；wireText=实际发给 Muse 的文本（记忆融合注入时带共享上下文）
+    // 同一会话串行排队：上一条没发完，下一条自动等，不并发撞 409。
     func send(sessionId: String, text: String, image: Data? = nil,
               wireText: String? = nil) async {
-        guard let conn else { status = "还没连上，先连接"; return }
-        let wire = wireText ?? text
         var list = messages[sessionId] ?? []
         list.append(ChatMessage(role: "user", text: text, accountId: account.id, imageData: image))
         messages[sessionId] = list
-        replying = true
+        let prev = sendChains[sessionId]
+        let job = Task { [weak self] in
+            await prev?.value
+            await self?.deliver(sessionId: sessionId, text: text, image: image, wireText: wireText)
+        }
+        sendChains[sessionId] = job
+        await job.value
+    }
+
+    private func setNotice(sessionId: String, id: String, text: String?) {
+        var list = messages[sessionId] ?? []
+        list.removeAll { $0.id == id }
+        if let text {
+            list.append(ChatMessage(id: id, role: "system", text: text, accountId: account.id))
+        }
+        messages[sessionId] = list
+    }
+
+    // 409=会话正忙（上一轮还在生成/别处正在回复）。不报错放弃：
+    // 等订阅就绪后排队自动重发，退避最长约 3 分钟，界面中文说明。
+    private func deliver(sessionId: String, text: String, image: Data?,
+                         wireText: String?) async {
+        let wire = wireText ?? text
+        let noticeId = "send-notice-\(UUID().uuidString)"
         var body: [String: Any] = ["message": wire,
                                    "capabilities": ["delta_stream", "chat_cancel"]]
         if !sessionId.isEmpty { body["session_id"] = sessionId }
@@ -481,21 +528,53 @@ final class AccountRuntime: ObservableObject, Identifiable {
                  "data_base64": image.base64EncodedString(), "filename": "photo.jpg"],
             ]
         }
-        do {
-            let resp = try await conn.call(verb: "POST", path: "/chat/stream", body: body)
-            log("chat/stream → \(resp.status)")
-            if resp.status != 200 {
-                replying = false
-                var l = messages[sessionId] ?? []
-                l.append(ChatMessage(role: "system",
-                                     text: "发送失败（\(resp.status)），看日志或重连。",
-                                     accountId: account.id))
-                messages[sessionId] = l
+        let delays: [Double] = [3, 5, 8, 12, 20, 30, 45, 60]
+        for attempt in 0...delays.count {
+            if !(await waitReady(sessionId: sessionId)) {
+                if attempt == delays.count { break }
+                setNotice(sessionId: sessionId, id: noticeId,
+                          text: "还没连上，正在自动重连，消息已排队，不用再点发送。")
+                try? await Task.sleep(nanoseconds: UInt64(delays[attempt] * 1_000_000_000))
+                continue
             }
-        } catch {
-            replying = false
-            log("发送失败：\(error.localizedDescription)")
+            guard let conn else { continue }
+            do {
+                let resp = try await conn.call(verb: "POST", path: "/chat/stream", body: body)
+                let respText = String(data: resp.body.prefix(300), encoding: .utf8) ?? ""
+                log("chat/stream → \(resp.status) \(respText)")
+                if resp.status == 200 || resp.status == 201 || resp.status == 202 {
+                    setNotice(sessionId: sessionId, id: noticeId, text: nil)
+                    replying = true
+                    return
+                }
+                if [409, 429, 502, 503].contains(resp.status) {
+                    if attempt == delays.count { break }
+                    setNotice(sessionId: sessionId, id: noticeId,
+                              text: "对方正忙，上一轮还没结束。消息已排队，会自动重发，不用再点。")
+                    try? await Task.sleep(nanoseconds: UInt64(delays[attempt] * 1_000_000_000))
+                    continue
+                }
+                replying = false
+                let why: String
+                switch resp.status {
+                case 400: why = "发送失败：消息格式被服务端拒绝（400），看「我的→协议日志」。"
+                case 401, 403: why = "发送失败：登录失效（\(resp.status)），去「账号」页重新连接。"
+                case 404: why = "发送失败：这个会话不存在了（404），回消息列表重新进。"
+                default: why = "发送失败（\(resp.status)），看「我的→协议日志」或重连后再发。"
+                }
+                setNotice(sessionId: sessionId, id: noticeId, text: why)
+                return
+            } catch {
+                log("发送异常：\(error.localizedDescription)")
+                if attempt == delays.count { break }
+                setNotice(sessionId: sessionId, id: noticeId,
+                          text: "连接不稳，消息已排队自动重发，不用再点。")
+                try? await Task.sleep(nanoseconds: UInt64(delays[attempt] * 1_000_000_000))
+            }
         }
+        replying = false
+        setNotice(sessionId: sessionId, id: noticeId,
+                  text: "排队等了 3 分钟对方还在忙，这条没发出去。等回复结束后再发一次。")
     }
 
     func cancel(sessionId: String) async {
