@@ -2,13 +2,12 @@ import Foundation
 import SwiftUI
 import AVFoundation
 
-// 中转客户端：AWS 主力（relay-aws.xiaomu.cyou），CF 兜底。
+// 中转客户端：只走 AWS（relay-aws.xiaomu.cyou），不再连 CF，避免显示 CF/串号。
 // App 不直连 Muse、不存 Muse 密码；账号常驻在中转，断线由中转重连。
 @MainActor
 final class RelayStore: ObservableObject {
 static let endpoints: [(key: String, label: String, base: String)] = [
 ("aws", "AWS 中转", "https://relay-aws.xiaomu.cyou"),
-("cf", "CF 中转", "https://muse-relay.xiaomu-link.workers.dev"),
 ]
 
 @Published var paired = false
@@ -244,8 +243,12 @@ let sname = s.str("name", "title")
 let asset = s.str("asset_id", "slug")
 let dedupKey = "\(ep.key)|\(aid)|\(asset.isEmpty ? sid : asset)"
 if hiddenSpaces.contains(dedupKey) || out.contains(where: { $0.id == dedupKey }) { continue }
+let sessTitle = sessions.first { $0.accountKey == (acct?.id ?? "") && $0.sessionId == s.str("session_id") }?.title ?? ""
+let created = s.num("created_at")
+let dateText: String = created > 0 ? { let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm"; return f.string(from: Date(timeIntervalSince1970: created > 1e12 ? created / 1000 : created)) }() : ""
+let fallbackName = (!sessTitle.isEmpty && sessTitle != "WhatsApp" && sessTitle != "旁聊") ? "\(sessTitle) · 空间" : (aname.isEmpty ? "空间 \(dateText)" : "\(aname) 的空间 \(dateText)")
 out.append(SpaceItem(id: dedupKey,
-name: sname.isEmpty ? (aname.isEmpty ? "空间" : "\(aname) 的空间") : sname,
+name: sname.isEmpty ? fallbackName : sname,
 desc: sdesc.isEmpty ? "已建好 · 点开查看" : sdesc, endpoint: ep.key,
 url: s.str("url", "href", "link"), assetId: asset,
 accountKey: acct?.id ?? "", sessionId: s.str("session_id"),

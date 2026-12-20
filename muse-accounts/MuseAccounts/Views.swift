@@ -812,7 +812,7 @@ struct AccountsPage: View {
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         infoRow("登录方式", "邮箱验证码登录，不存密码", "验证码")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
-                        infoRow("兜底中转", "AWS 不通时自动切 CF", "CF 兜底")
+                        infoRow("中转服务器", "全部账号走 AWS 中转", "AWS")
                     }
                 }
             }
@@ -1256,7 +1256,7 @@ struct MePage: View {
                         }.padding(15)
                     }
                 }
-                Text("叠号Muse 2.2 · AWS 中转主力，CF 兜底")
+                Text("叠号Muse 2.2.2 · AWS 中转")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
                     .frame(maxWidth: .infinity).padding(.top, 18)
             }
