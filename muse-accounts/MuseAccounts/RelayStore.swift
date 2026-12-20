@@ -29,6 +29,7 @@ static let endpoints: [(key: String, label: String, base: String)] = [
 @Published var groupId = ""
 @Published var groupEndpoint = "aws"
 var groupIdsByEndpoint: [String: String] = [:] // 每分片一个群，跨分片并行派发
+var accountAliases: [String: String] = [:] // ep|aid -> 可见账号 id（同邮箱双分片映射，防群头像名字对不上）
 
 private var tokens: [String: String] = [:] // endpoint -> token
 private var wsTasks: [String: URLSessionWebSocketTask] = [:]
@@ -157,11 +158,19 @@ let k = a.email.isEmpty ? a.id : a.email.lowercased()
 if seen.insert(k).inserted { dedup.append(a)}
 }
 if !dedup.isEmpty || accounts.isEmpty { accounts = dedup }
+accountAliases = [:]
+for a in all {
+let k = a.email.isEmpty ? a.id : a.email.lowercased()
+if let v = dedup.first(where: { ($0.email.isEmpty ? $0.id : $0.email.lowercased()) == k }) {
+accountAliases[a.id] = v.id
+}
+}
 relayLabel = label; relayOK = ok
 await refreshSessions()
 await refreshSpaces()
 await refreshMemory()
 await ensureGroup()
+await refreshApprovals()
 for a in accounts { await loadAvatar(a)}
 }
 
@@ -205,8 +214,11 @@ for s in obj.arr("spaces") {
 let sid = s.str("id", "slug", "asset_id"); if sid.isEmpty { continue}
 let key = "\(ep.key)|\(sid)"
 if hiddenSpaces.contains(key) { continue}
+let aid = s.str("account_id")
+let aname = accounts.first { $0.endpoint == ep.key && $0.accountId == aid }?.displayName ?? ""
+let sdesc = s.str("summary", "desc")
 out.append(SpaceItem(id: key, name: s.str("name", "title"),
-desc: s.str("summary", "desc"), endpoint: ep.key))
+desc: sdesc.isEmpty ? aname : sdesc, endpoint: ep.key))
 }
 }
 if !out.isEmpty || spaces.isEmpty { spaces = out }
@@ -229,6 +241,19 @@ _ = await api(ep.key, "PUT", "/api/memory",
 body: ["enabled": memoryEnabled, "text": memoryText])
 }
 showToast(memoryEnabled ? "记忆融合已开，全部号共享" : "记忆融合已关")
+}
+
+func resolveKey(_ ep: String, _ aid: String) -> String {
+let raw = "\(ep)|\(aid)"
+return accountAliases[raw] ?? accounts.first { $0.endpoint == ep && $0.accountId == aid }?.id ?? raw
+}
+func refreshApprovals() async {
+for a in accounts {
+let (code, obj) = await api(a.endpoint, "GET", "/api/accounts/\(a.accountId)/status")
+guard code == 200 else { continue }
+let st = obj.dict("status")
+parseApprovals(accountKey: a.id, payload: ["approvals": st.arr("approvals")])
+}
 }
 
 // MARK: 头像 / 媒体
@@ -396,6 +421,7 @@ let before = groupMessages.filter { $0.role == "assistant" }.count
 for _ in 0..<75 {
 try? await Task.sleep(nanoseconds: 1_200_000_000)
 await loadGroupMessages()
+await refreshApprovals()
 if groupMessages.filter({ $0.role == "assistant" }).count > before && replying.isEmpty { break }
 }
 replying = []
@@ -433,12 +459,13 @@ await loadGroupMessages()
 }
 func loadGroupMessages() async {
 var msgs: [Msg] = []
-for (ep, gid) in groupIdsByEndpoint {
+let groupSources = groupIdsByEndpoint["aws"] != nil ? ["aws": groupIdsByEndpoint["aws"]!] : groupIdsByEndpoint
+for (ep, gid) in groupSources {
 let (code, obj) = await api(ep, "GET", "/api/groups/\(gid)/messages?limit=100")
 guard code == 200 else { continue }
 for m in obj.arr("messages") {
 let aid = m.str("account_id")
-let key = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id ?? ""
+let key = aid.isEmpty ? "" : resolveKey(ep, aid)
 msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(ep + "|" + gid + "|" + aid + "|" + String(m.str("text").prefix(80))) : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"), accountKey: key,
@@ -628,7 +655,7 @@ await self.refreshAll()
 private func handleEvent(_ ep: String, _ e: [String: Any]) {
 let type = e.str("type")
 let aid = e.str("account_id")
-let accountKey = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id ?? "\(ep)|\(aid)"
+let accountKey = resolveKey(ep, aid)
 let sessionId = e.str("session_id")
 let payload = e.dict("payload")
 switch type {

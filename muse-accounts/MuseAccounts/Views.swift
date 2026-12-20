@@ -123,6 +123,7 @@ struct RootView: View {
     @EnvironmentObject var store: RelayStore
     @State private var tab = 0
     @State private var chatTarget: ChatTarget?
+    @State private var hiddenApprovalId = ""
     private let tabs: [(String, String, String, String)] = [
         ("消息", "全部账号的消息都在这里", "bubble.left.fill", "bg-msg"),
         ("群聊", "多号同时回复，点成员可单 @", "person.2.fill", "bg-group"),
@@ -159,10 +160,29 @@ struct RootView: View {
                         .padding(.bottom, 86)
                 }.transition(.opacity)
             }
+            if store.paired, let card = store.approvals.first(where: { $0.id != hiddenApprovalId }) {
+                ZStack {
+                    Color.black.opacity(0.45).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ApprovalCardView(card: card, modal: true)
+                        Button("稍后处理") { hiddenApprovalId = card.id }
+                            .font(.system(size: 13)).foregroundColor(Theme.muted)
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .transition(.opacity)
+                .zIndex(10)
+            }
             if !store.paired { PairView() }
         }
         .preferredColorScheme(Theme.scheme)
-        .task { await store.start() }
+        .task {
+            await store.start()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if store.paired { await store.refreshApprovals() }
+            }
+        }
         .fullScreenCover(item: $chatTarget) { t in ChatPage(account: t.account, sessionId: t.sessionId, title: t.title) }
     }
     private var header: some View {
@@ -210,6 +230,292 @@ struct RootView: View {
             }
             .frame(height: 64)
             .background(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(Theme.line))
+            .shadow(color: Theme.shadow, radius: 16, y: 6)
+        }
+        .frame(height: 64)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+}
+
+struct PairView: View {
+    @EnvironmentObject var store: RelayStore
+    @State private var code = ""
+    @State private var busy = false
+    @State private var err = ""
+    var body: some View {
+        ZStack {
+            BgView(name: "bg-me")
+            VStack(spacing: 18) {
+                Orb(seed: 0, size: 92, busy: true)
+                Text("叠号Muse").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.ink)
+                Text("输入配对码，连接中转服务器\n多号同时在线，记忆融合不限号")
+                    .multilineTextAlignment(.center).foregroundColor(Theme.muted)
+                    .font(.system(size: 14)).lineSpacing(5)
+                TextField("6 位配对码", text: $code)
+                    .keyboardType(.numberPad).multilineTextAlignment(.center)
+                    .font(.system(size: 26, weight: .bold)).foregroundColor(Theme.ink)
+                    .padding(.vertical, 16)
+                    .background(Theme.field)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.line))
+                    .padding(.horizontal, 44)
+                if !err.isEmpty { Text(err).foregroundColor(Theme.danger).font(.system(size: 13)) }
+                Button {
+                    busy = true; err = ""
+                    Task {
+                        let ok = await store.pair(code: code.trimmingCharacters(in: .whitespaces))
+                        busy = false
+                        if !ok { err = "配对码不对，或中转连不上" }
+                    }
+                } label: {
+                    Text(busy ? "连接中…"  : "连接中转").font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15)
+                        .background(Theme.grad).clipShape(Capsule())
+                        .shadow(color: Theme.cyan.opacity(0.45), radius: 12, y: 5)
+                }
+                .padding(.horizontal, 44).disabled(busy || code.count < 4)
+            }
+        }
+    }
+}
+
+struct MessagesPage: View {
+    @EnvironmentObject var store: RelayStore
+    @Binding var chatTarget: ChatTarget?
+    @State private var confirmClear = false
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                accountsCard
+                sectionTitle("旁聊")
+                sidesCard
+                clearButton
+            }
+            .padding(.horizontal, 16).padding(.bottom, 16)
+        }
+        .refreshable { await store.refreshAll() }
+        .confirmationDialog("清理全部消息？", isPresented: $confirmClear) {
+            Button("清理", role: .destructive) { Task { await store.clearMessages() } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+    private var accountsCard: some View {
+        GlassCard {
+            VStack(spacing: 0) {
+                if store.accounts.isEmpty { emptyRow("还没有账号，去「账号」页添加") }
+                ForEach(Array(store.accounts.enumerated()), id: \.element.id) { i, a in
+                    accountRow(i, a)
+                }
+            }
+        }
+    }
+    @ViewBuilder private func accountRow(_ i: Int, _ a: RelayAccount) -> some View {
+        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
+        Button { chatTarget = ChatTarget(account: a) } label: {
+            HStack(spacing: 13) {
+                Orb(seed: i, busy: store.replying.contains(a.id),
+                    imageData: store.avatarCache[a.id])
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(a.displayName).font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Theme.ink)
+                        Tag(text: a.online ? "在线" : "连接中", ok: a.online)
+                    }
+                    Text(lastText(a)).font(.system(size: 13))
+                        .foregroundColor(Theme.muted).lineLimit(1)
+                }
+                Spacer()
+                Text(a.endpoint == "aws" ? "AWS" : "CF")
+                    .font(.system(size: 12)).foregroundColor(Theme.faint)
+            }
+            .padding(15).contentShape(Rectangle())
+        }
+    }
+    private var sidesCard: some View {
+        GlassCard {
+            VStack(spacing: 0) {
+                let sides = store.sessions.filter { !$0.isPrimary }
+                if sides.isEmpty { emptyRow("暂无旁聊") }
+                ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
+                    sideRow(i, s)
+                }
+            }
+        }
+    }
+    @ViewBuilder private func sideRow(_ i: Int, _ s: SessionInfo) -> some View {
+        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
+        Button {
+            store.markRead(s)
+            if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
+                chatTarget = ChatTarget(account: a, sessionId: s.sessionId, title: s.title)
+            }
+        } label: {
+        HStack(spacing: 13) {
+            Orb(seed: i + 3, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.title).font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(Theme.ink).lineLimit(1)
+                Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
+                    .font(.system(size: 13)).foregroundColor(Theme.muted)
+            }
+            Spacer()
+            if s.unread > 0 {
+                Text("\(s.unread)").font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 20, minHeight: 20)
+                    .background(Theme.grad).clipShape(Capsule())
+            }
+            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Theme.faint)
+        }.padding(14).contentShape(Rectangle())
+        }
+    }
+    private var clearButton: some View {
+        Button(role: .destructive) { confirmClear = true } label: {
+            Text("清理全部消息").font(.system(size: 15, weight: .semibold))
+                .foregroundColor(Theme.danger).frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(Theme.danger.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.danger.opacity(0.35)))
+        }.padding(.top, 16)
+    }
+    private func lastText(_ a: RelayAccount) -> String {
+        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步" : "正在连接中转…")
+    }
+}
+
+struct Bubble: View {
+    @EnvironmentObject var store: RelayStore
+    var msg: Msg
+    var account: RelayAccount?
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if msg.role == "user" { Spacer(minLength: 40) }
+            if msg.role != "user" {
+                VStack(spacing: 4) {
+                    Orb(seed: seed, size: 42, busy: !msg.done,
+                        imageData: account.flatMap { store.avatarCache[$0.id] })
+                    Text(account?.displayName ?? "").font(.system(size : 11))
+                        .foregroundColor(Theme.muted).lineLimit(1)
+                }.frame(width: 52)
+            }
+            VStack(alignment: msg.role == "user" ? .trailing  : .leading, spacing: 8) {
+                if !msg.text.isEmpty {
+                    Text(msg.text).font(.system(size: 15)).lineSpacing(4)
+                        .foregroundColor(msg.role == "user" ? .white  : Theme.ink)
+                        .padding(.horizontal, 15).padding(.vertical, 12)
+                        .background(msg.role == "user"
+                            ? AnyShapeStyle(LinearGradient(colors : [Color(red: 0.06, green: 0.65, blue: 0.91),
+                                                                    Color(red: 0.15, green: 0.39, blue: 0.92)],
+                                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+                            : AnyShapeStyle(LinearGradient(colors: Theme.bubble, startPoint: .topLeading, endPoint: .bottomTrailing)))
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
+                        .overlay(RoundedRectangle(cornerRadius: 22)
+                            .stroke(msg.role == "user" ? Color.clear  : Theme.line))
+                        .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4)  : .clear, radius: 13, y: 5)
+                }
+                ForEach(msg.mediaPaths, id: \.self) { path in
+                    MediaImage(accountKey: msg.accountKey, path: path)
+                }
+                if !msg.done && msg.text.isEmpty {
+                    TypingDots().padding(.horizontal, 15).padding(.vertical, 12)
+                        .background(Theme.chip)
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
+                }
+            }
+            if msg.role != "user" { Spacer(minLength: 40) }
+            if msg.role == "user" {
+                VStack(spacing: 4) {
+                    Orb(seed: 5, size: 42)
+                    Text("小木").font(.system(size: 11)).foregroundColor(Theme.muted)
+                }.frame(width: 52)
+            }
+        }
+        .padding(.vertical, 7)
+    }
+    private var seed: Int { store.accounts.firstIndex { $0.id == msg.accountKey } ?? 0 }
+}
+
+struct TypingDots: View {
+    @State private var up = false
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().fill(Theme.cyan).frame(width: 7, height: 7)
+                    .offset(y: up ? -5  : 0)
+                    .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.15), value: up)
+            }
+        }.onAppear { up = true }
+    }
+}
+
+struct MediaImage: View {
+    @EnvironmentObject var store: RelayStore
+    var accountKey: String
+    var path: String
+    @State private var full = false
+    var body: some View {
+        Group {
+            if let d = store.mediaCache[accountKey + "|" + path], let ui = UIImage(data: d) {
+                Image(uiImage: ui).resizable().scaledToFit()
+                    .frame(maxWidth: 260, maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .onTapGesture { full = true }
+                    .fullScreenCover(isPresented: $full) {
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            Image(uiImage: ui).resizable().scaledToFit()
+                        }.onTapGesture { full = false }
+                    }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().tint(Theme.cyan)
+                    Text("图片加载中…").font(.system(size: 13)).foregroundColor(Theme.muted)
+                }
+                .padding(14)
+                .background(Theme.chip)
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+            }
+        }
+        .task { await store.loadMedia(accountKey: accountKey, path: path) }
+    }
+}
+
+struct Composer: View {
+    @Binding var text: String
+    var placeholder: String
+    var onSend: (Data?) -> Void
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var imageData: Data?
+    var body: some View {
+        HStack(spacing: 7) {
+            PhotosPicker(selection: $pickerItem, matching: .images) {
+                Image(systemName: imageData == nil ? "plus"  : "photo.fill")
+                    .font(.system(size: 18, weight: .bold)).foregroundColor(.white)
+                    .frame(width: 42, height: 42).background(Theme.grad).clipShape(Circle())
+                    .shadow(color: Theme.cyan.opacity(0.45), radius: 9, y: 3)
+            }
+            TextField(placeholder, text: $text, axis: .vertical)
+                .lineLimit(1...4).font(.system(size: 15)).foregroundColor(Theme.ink)
+                .padding(.horizontal, 16).padding(.vertical, 11)
+                .background(Theme.field)
+                .clipShape(RoundedRectangle(cornerRadius: 21))
+            Button {
+                let img = imageData; imageData = nil; pickerItem = nil
+                onSend(img)
+            } label: {
+                Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.white).frame(width: 42, height: 42)
+                    .background(Theme.grad).clipShape(Circle())
+                    .shadow(color: Theme.cyan.opacity(0.45), radius: 9, y: 3)
+            }
+        }
+        .padding(7)
+        .background(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
         .clipShape(RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.line))
         .shadow(color: Theme.shadow, radius: 14, y: 6)
@@ -226,6 +532,7 @@ struct RootView: View {
 struct ApprovalCardView: View {
     @EnvironmentObject var store: RelayStore
     var card: Approval
+    var modal: Bool = false
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("批准请求 · \(accountName)").font(.system(size: 15, weight: .bold))
@@ -256,7 +563,7 @@ struct ApprovalCardView: View {
                                    startPoint: .topLeading, endPoint: .bottomTrailing))
         .clipShape(RoundedRectangle(cornerRadius: 22))
         .overlay(RoundedRectangle(cornerRadius: 22).stroke(Theme.warn.opacity(0.4)))
-        .padding(.leading, 62).padding(.vertical, 6)
+        .padding(.leading, modal ? 0 : 62).padding(.vertical, 6)
     }
     private var accountName: String {
         store.accounts.first { $0.id == card.accountKey }?.displayName ?? ""
