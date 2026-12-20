@@ -1,12 +1,36 @@
 import SwiftUI
 import PhotosUI
 
+
+// MARK: - 主题（液态玻璃 + 柔和渐变氛围，参考 ui-ux-pro-max / design-resources）
+enum Theme {
+    static let brand = LinearGradient(colors: [.blue, .purple],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let brandSoft = LinearGradient(colors: [Color.blue.opacity(0.16), Color.purple.opacity(0.16)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing)
+}
+
+struct AmbientBackground: View {
+    var body: some View {
+        ZStack {
+            Color(.systemGroupedBackground)
+            RadialGradient(colors: [Color.blue.opacity(0.20), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [Color.purple.opacity(0.18), .clear],
+                           center: .topTrailing, startRadius: 0, endRadius: 380)
+            RadialGradient(colors: [Color.pink.opacity(0.10), .clear],
+                           center: .bottom, startRadius: 0, endRadius: 460)
+        }
+        .ignoresSafeArea()
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject var store: Store
     @State private var tab = 0
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
+            AmbientBackground()
             switch tab {
             case 0: MessagesTab()
             case 1: GroupTab()
@@ -22,12 +46,13 @@ struct RootView: View {
                 tabItem(3, "我的", "gearshape.fill")
             }
             .padding(6)
+            .frame(maxWidth: 430)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(Color.primary.opacity(0.08)))
+            .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.primary.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
-            .padding(.horizontal, 28)
-            .padding(.bottom, 2)
-            .offset(y: 10)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 4)
+            .frame(maxWidth: .infinity)
         }
     }
     private func tabItem(_ i: Int, _ title: String, _ icon: String) -> some View {
@@ -38,9 +63,13 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
-            .background(tab == i ? Color.accentColor.opacity(0.16) : Color.clear,
-                        in: Capsule())
-            .foregroundStyle(tab == i ? Color.accentColor : Color.secondary)
+            .background {
+                if tab == i {
+                    Capsule().fill(Theme.brand)
+                        .shadow(color: Color.purple.opacity(0.35), radius: 8, y: 3)
+                }
+            }
+            .foregroundStyle(tab == i ? Color.white : Color.secondary)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -145,10 +174,19 @@ struct BubbleView: View {
                     .font(.body)
                     .foregroundStyle(msg.role == "user" ? Color.white
                                      : msg.role == "system" ? Color.secondary : Color.primary)
-                    .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(msg.role == "user" ? Color.accentColor
-                                : Color(.secondarySystemGroupedBackground),
-                                in: RoundedRectangle(cornerRadius: 20))
+                    .padding(.horizontal, 15).padding(.vertical, 11)
+                    .background {
+                        if msg.role == "user" {
+                            RoundedRectangle(cornerRadius: 22).fill(Theme.brand)
+                                .shadow(color: Color.purple.opacity(0.28), radius: 8, y: 3)
+                        } else {
+                            RoundedRectangle(cornerRadius: 22)
+                                .fill(.ultraThinMaterial)
+                                .overlay(RoundedRectangle(cornerRadius: 22)
+                                    .stroke(Color.primary.opacity(0.06)))
+                                .shadow(color: .black.opacity(0.06), radius: 8, y: 3)
+                        }
+                    }
                     .opacity(msg.commentary ? 0.65 : 1)
                     .textSelection(.enabled)
             }
@@ -190,22 +228,37 @@ struct Composer: View {
                 TextField("发消息…", text: $text, axis: .vertical)
                     .lineLimit(1...5)
                     .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(Color(.secondarySystemGroupedBackground),
+                    .background(Color(.systemBackground).opacity(0.55),
                                 in: RoundedRectangle(cornerRadius: 22))
+                    .overlay(RoundedRectangle(cornerRadius: 22)
+                        .stroke(Color.primary.opacity(0.07)))
                 Button {
                     let img = imageData; imageData = nil
                     onSend(img)
                 } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(text.isEmpty && imageData == nil
-                                         ? Color.secondary.opacity(0.4) : Color.accentColor)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background {
+                            if text.isEmpty && imageData == nil {
+                                Circle().fill(Color.secondary.opacity(0.35))
+                            } else {
+                                Circle().fill(Theme.brand)
+                                    .shadow(color: Color.purple.opacity(0.35), radius: 7, y: 3)
+                            }
+                        }
                 }
                 .disabled(text.isEmpty && imageData == nil)
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .padding(.horizontal, 12).padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+        .overlay(RoundedRectangle(cornerRadius: 28)
+            .stroke(LinearGradient(colors: [Color.white.opacity(0.5), Color.primary.opacity(0.07)],
+                                   startPoint: .top, endPoint: .bottom)))
+        .shadow(color: .black.opacity(0.10), radius: 14, y: 5)
+        .padding(.horizontal, 12).padding(.top, 6)
     }
 }
 
@@ -263,7 +316,15 @@ struct MessagesTab: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AmbientBackground())
             .navigationTitle("消息")
+            .task {
+                for rt in store.runtimes where !rt.connected {
+                    await rt.connect()
+                }
+                store.save()
+            }
         }
     }
     private func primaryId(_ rt: AccountRuntime) -> String {
@@ -277,15 +338,64 @@ struct ChatView: View {
     let sessionId: String
     let title: String
     @State private var text = ""
+    @State private var activeSessionId: String
+    @State private var loading = true
+    @State private var loadNote = ""
+
+    init(runtime: AccountRuntime, sessionId: String, title: String) {
+        self.runtime = runtime
+        self.sessionId = sessionId
+        self.title = title
+        _activeSessionId = State(initialValue: sessionId)
+    }
+
+    private var msgs: [ChatMessage] { runtime.messages[activeSessionId] ?? [] }
+
     var body: some View {
         VStack(spacing: 0) {
+            if !runtime.connected {
+                HStack(spacing: 8) {
+                    if loading { ProgressView() }
+                    Text(runtime.status.isEmpty ? "未连接" : runtime.status)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer()
+                    Button("重连") { Task { await prepare() } }
+                        .font(.caption.bold())
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.orange.opacity(0.12))
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         ForEach(runtime.approvals) { card in
                             ApprovalCardView(runtime: runtime, card: card)
                         }
-                        ForEach(runtime.messages[sessionId] ?? []) { msg in
+                        if msgs.isEmpty && runtime.approvals.isEmpty {
+                            VStack(spacing: 12) {
+                                if loading {
+                                    ProgressView()
+                                    Text("正在连接并加载历史…")
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                } else {
+                                    Image(systemName: "bubble.left.and.bubble.right")
+                                        .font(.system(size: 44))
+                                        .foregroundStyle(Color.accentColor)
+                                    Text("还没有消息").font(.headline)
+                                    Text(loadNote.isEmpty
+                                         ? "在下面输入框发第一条，\(runtime.account.name) 会在这里回复。"
+                                         : loadNote)
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                    Button("重新加载历史") { Task { await prepare() } }
+                                        .buttonStyle(.bordered)
+                                }
+                            }
+                            .padding(.top, 90)
+                            .padding(.horizontal, 32)
+                            .frame(maxWidth: .infinity)
+                        }
+                        ForEach(msgs) { msg in
                             HStack {
                                 if msg.role == "user" { Spacer(minLength: 48) }
                                 if msg.role != "user" {
@@ -301,7 +411,7 @@ struct ChatView: View {
                                 ProgressView()
                                 Text("\(runtime.account.name) 正在回复…")
                                     .font(.caption).foregroundStyle(.secondary)
-                                Button("停止") { Task { await runtime.cancel(sessionId: sessionId) } }
+                                Button("停止") { Task { await runtime.cancel(sessionId: activeSessionId) } }
                                     .font(.caption.bold())
                                 Spacer()
                             }
@@ -309,26 +419,47 @@ struct ChatView: View {
                     }
                     .padding(16)
                 }
-                .onChange(of: runtime.messages[sessionId]?.count) { _, _ in
-                    if let last = runtime.messages[sessionId]?.last {
+                .onChange(of: msgs.count) { _, _ in
+                    if let last = msgs.last {
                         withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
                     }
                 }
             }
+            .frame(maxHeight: .infinity)
+            // 输入框常显；底部留出浮动 Tab 栏高度，避免被 Tab 盖住
+            // （NavigationStack 推入页不吃根视图的 safeAreaInset）
             Composer(text: $text, sending: runtime.replying) { img in
                 let t = text; text = ""
-                let wire = store.wireText(runtime: runtime, sessionId: sessionId, text: t)
-                Task { await runtime.send(sessionId: sessionId, text: t, image: img,
+                let wire = store.wireText(runtime: runtime, sessionId: activeSessionId, text: t)
+                Task { await runtime.send(sessionId: activeSessionId, text: t, image: img,
                                           wireText: wire) }
             }
+            .padding(.bottom, 84)
         }
+        .background(AmbientBackground())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if !runtime.connected { await runtime.connect(); store.save() }
-            if !sessionId.isEmpty { try? await runtime.subscribe(sessionId: sessionId) }
-            await runtime.loadHistory(sessionId: sessionId)
+        .task { await prepare() }
+    }
+
+    private func prepare() async {
+        loading = true
+        if !runtime.connected { await runtime.connect(); store.save() }
+        // 进会话时主会话 id 可能还没拉到：连接后补齐，避免历史 key 对不上空白
+        if activeSessionId.isEmpty,
+           let primary = runtime.sessions.first(where: { $0.isPrimary }) {
+            activeSessionId = primary.id
         }
+        if runtime.connected {
+            if !activeSessionId.isEmpty {
+                try? await runtime.subscribe(sessionId: activeSessionId)
+            }
+            let ok = await runtime.loadHistory(sessionId: activeSessionId)
+            loadNote = ok ? "" : "历史没拉到（看「我的→协议日志」），可以直接在下面发消息。"
+        } else {
+            loadNote = "还没连上：\(runtime.status)"
+        }
+        loading = false
     }
 }
 
@@ -398,6 +529,7 @@ struct GroupTab: View {
                     }
                 }
             }
+            .background(AmbientBackground())
             .navigationTitle("群聊")
             .task { await prepare() }
         }
@@ -497,6 +629,8 @@ struct AccountsTab: View {
                         .font(.headline)
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AmbientBackground())
             .navigationTitle("账号")
             .sheet(isPresented: $showLogin) { LoginView() }
         }
@@ -621,7 +755,7 @@ struct MeTab: View {
                 Section("叠号Muse") {
                     LabeledContent("版本",
                                    value: Bundle.main.infoDictionary?["CFBundleShortVersionString"]
-                                       as? String ?? "1.0.1")
+                                       as? String ?? "1.0.2")
                     LabeledContent("账号数", value: "\(store.runtimes.count)")
                     Text("原生直连 Muse 官方通道：邮箱验证码登录、双号并行、批准卡 App 内处理。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -646,6 +780,8 @@ struct MeTab: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(AmbientBackground())
             .navigationTitle("我的")
         }
     }
@@ -655,7 +791,12 @@ struct EmptyState: View {
     let icon: String; let title: String; let text: String
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 52)).foregroundStyle(Color.accentColor)
+            Image(systemName: icon).font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 92, height: 92)
+                .background(Circle().fill(Theme.brand)
+                    .shadow(color: Color.purple.opacity(0.35), radius: 16, y: 8))
+                .overlay(Circle().stroke(Color.white.opacity(0.45), lineWidth: 1))
             Text(title).font(.title3.bold())
             Text(text).font(.subheadline).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

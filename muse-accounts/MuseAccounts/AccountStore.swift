@@ -332,26 +332,49 @@ final class AccountRuntime: ObservableObject, Identifiable {
         if !list.isEmpty { sessions = list }
     }
 
-    func loadHistory(sessionId: String) async {
-        guard let conn else { return }
+    @discardableResult
+    func loadHistory(sessionId: String) async -> Bool {
+        guard let conn else { log("历史未拉：还没连接"); return false }
         var path = "/chat/history?limit=50"
         if !sessionId.isEmpty { path += "&session_id=\(sessionId)" }
-        guard let resp = try? await conn.call(verb: "GET", path: path),
-              resp.status == 200 else { return }
-        let result = jsonObject(resp.body).dict("result")
+        guard let resp = try? await conn.call(verb: "GET", path: path) else {
+            log("历史拉取失败：通道无响应")
+            return false
+        }
+        guard resp.status == 200 else {
+            log("历史拉取失败：HTTP \(resp.status) \(String(data: resp.body.prefix(200), encoding: .utf8) ?? "")")
+            return false
+        }
+        let top = jsonObject(resp.body)
+        let result = top.dict("result").isEmpty ? top : top.dict("result")
+        var events = result.arr("chat_events")
+        if events.isEmpty { events = result.arr("messages") }
+        if events.isEmpty { events = result.arr("events") }
+        if events.isEmpty { events = result.arr("history") }
         var msgs: [ChatMessage] = []
-        for ev in result.arr("chat_events") {
-            let type = ev.str("type", "event")
+        for ev in events {
             let payload = ev.dict("payload").isEmpty ? ev : ev.dict("payload")
-            let text = payload.str("text", "content", "message")
-            if type.contains("user") && !text.isEmpty {
+            let kind = (ev.str("type", "event") + " " + payload.str("role", "sender", "recipient"))
+                .lowercased()
+            var text = payload.str("text", "content", "message")
+            if text.isEmpty {
+                // content 可能是 [{type:text, text:...}] 数组
+                text = payload.arr("content")
+                    .filter { ($0["type"] as? String) == "text" || $0["text"] != nil }
+                    .map { $0["text"] as? String ?? "" }
+                    .joined()
+            }
+            if text.isEmpty { continue }
+            if kind.contains("user") || kind.contains("human") {
                 msgs.append(ChatMessage(role: "user", text: text, accountId: account.id))
-            } else if (type.contains("assistant") || type.contains("message_done")) && !text.isEmpty {
+            } else if kind.contains("assistant") || kind.contains("agent")
+                        || kind.contains("message_done") || kind.contains("commentary") {
                 msgs.append(ChatMessage(role: "assistant", text: text, accountId: account.id))
             }
         }
         if !msgs.isEmpty { messages[sessionId] = msgs }
-        log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条")
+        log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条（事件 \(events.count) 个）")
+        return true
     }
 
     // text=界面显示原文；wireText=实际发给 Muse 的文本（记忆融合注入时带共享上下文）
