@@ -5,16 +5,18 @@ import UIKit
 
 // UI 照二版预览（深色青蓝液态玻璃）：五栏、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
 enum Theme {
-    static let bg = Color(red: 0.02, green: 0.04, blue: 0.08)
-    static let ink = Color(red: 0.92, green: 0.96, blue: 1.0)
-    static let muted = Color(red: 0.56, green: 0.70, blue: 0.80)
-    static let faint = Color(red: 0.36, green: 0.49, blue: 0.58)
+    static var style: String { UserDefaults.standard.string(forKey: "bgStyle") ?? "white" }
+    static var isWhite: Bool { style != "dark" }
+    static var bg: Color { isWhite ? .white : Color(red: 0.02, green: 0.04, blue: 0.08) }
+    static var ink: Color { isWhite ? Color(red: 0.08, green: 0.12, blue: 0.20) : Color(red: 0.92, green: 0.96, blue: 1.0) }
+    static var muted: Color { isWhite ? Color(red: 0.38, green: 0.47, blue: 0.58) : Color(red: 0.56, green: 0.70, blue: 0.80) }
+    static var faint: Color { isWhite ? Color(red: 0.58, green: 0.66, blue: 0.75) : Color(red: 0.36, green: 0.49, blue: 0.58) }
     static let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
     static let blue = Color(red: 0.23, green: 0.51, blue: 0.96)
     static let ok = Color(red: 0.20, green: 0.83, blue: 0.60)
     static let warn = Color(red: 0.98, green: 0.75, blue: 0.14)
     static let danger = Color(red: 0.98, green: 0.44, blue: 0.52)
-    static let line = Color(red: 0.67, green: 0.88, blue: 1.0).opacity(0.18)
+    static var line: Color { isWhite ? Color.black.opacity(0.08) : Color(red: 0.67, green: 0.88, blue: 1.0).opacity(0.18) }
     static let grad = LinearGradient(colors: [cyan, blue], startPoint: .topLeading, endPoint: .bottomTrailing)
     static let orbGrads: [[Color]] = [
         [Color(red: 0.40, green: 0.91, blue: 0.98), Color(red: 0.15, green: 0.39, blue: 0.92)],
@@ -41,9 +43,18 @@ enum Artwork {
 
 struct BgView: View {
     var name: String
+    @AppStorage("bgStyle") private var bgStyle = "white"
     var body: some View {
         ZStack {
             Theme.bg
+            if bgStyle == "white" {
+                LinearGradient(colors: [.white, Color(red: 0.94, green: 0.97, blue: 1.0)],
+                               startPoint: .top, endPoint: .bottom)
+            } else if bgStyle == "lightblue" {
+                LinearGradient(colors: [Color(red: 0.85, green: 0.93, blue: 1.0),
+                                        Color(red: 0.96, green: 0.98, blue: 1.0)],
+                               startPoint: .top, endPoint: .bottom)
+            } else {
             GeometryReader { geo in
                 Artwork.image(name).resizable().scaledToFill()
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -53,6 +64,7 @@ struct BgView: View {
                            center: .topTrailing, startRadius: 10, endRadius: 420)
             RadialGradient(colors: [Theme.cyan.opacity(0.22), .clear],
                            center: .leading, startRadius: 10, endRadius: 380)
+            }
         }.ignoresSafeArea()
     }
 }
@@ -61,8 +73,10 @@ struct GlassCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .background(LinearGradient(colors: [Color(red: 0.63, green: 0.86, blue: 1).opacity(0.13),
-                                                Color(red: 0.63, green: 0.86, blue: 1).opacity(0.04)],
+            .background(LinearGradient(colors: Theme.isWhite
+                ? [Color.white.opacity(0.85), Color(red: 0.95, green: 0.98, blue: 1.0).opacity(0.7)]
+                : [Color(red: 0.63, green: 0.86, blue: 1).opacity(0.13),
+                   Color(red: 0.63, green: 0.86, blue: 1).opacity(0.04)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing))
             .clipShape(RoundedRectangle(cornerRadius: 24))
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.line, lineWidth: 1))
@@ -936,6 +950,7 @@ struct MePage: View {
     @EnvironmentObject var store: RelayStore
     @State private var taskTitle = ""
     @State private var taskAccount: RelayAccount?
+    @AppStorage("bgStyle") private var bgStyle = "white"
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -1077,7 +1092,22 @@ struct MePage: View {
                     VStack(spacing: 0) {
                         settingRow("通知", "批准卡、回复完成第一时间提醒")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
-                        settingRow("外观", "深色液态玻璃 · 青蓝光晕")
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("背景").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.ink)
+                                Text("默认白色，可换").font(.system(size: 13)).foregroundColor(Theme.muted)
+                            }
+                            Spacer()
+                            ForEach([("white", "白色"), ("lightblue", "浅蓝"), ("dark", "深色")], id: \.0) { opt in
+                                Button(opt.1) { bgStyle = opt.0 }
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(bgStyle == opt.0 ? .white : Theme.ink)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(bgStyle == opt.0 ? AnyShapeStyle(Theme.grad)
+                                                : AnyShapeStyle(Color.black.opacity(0.05)))
+                                    .clipShape(Capsule())
+                            }
+                        }.padding(15)
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {

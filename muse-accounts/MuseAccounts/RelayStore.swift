@@ -284,9 +284,16 @@ return Array(Set(out))
 // 文本去重：整段重复、逐句重复、逐行重复都压掉（定稿/历史拼接常见）
 static func normalizeText(_ raw: String) -> String {
 var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-if t.count >= 2 && t.count % 2 == 0 {
-let half = t.index(t.startIndex, offsetBy: t.count / 2)
-if t[..<half] == t[half...] { t = String(t[..<half]) }
+// 整段重复 2/3/4 遍（无分隔拼接）只留一遍，反复压到不再重复
+var changed = true
+while changed {
+changed = false
+for n in [2, 3, 4] where t.count >= n && t.count % n == 0 {
+let unit = t.count / n
+let idx = t.index(t.startIndex, offsetBy: unit)
+let head = String(t[..<idx])
+if String(repeating: head, count: n) == t { t = head; changed = true; break }
+}
 }
 var lines: [String] = []
 for line in t.components(separatedBy: "\n") {
@@ -744,6 +751,20 @@ chatMessages[accountKey] = list
 }
 Task { await loadMedia(accountKey: accountKey, path: path)}
 }
+static func cleanApprovalText(_ raw: String) -> String {
+// 过滤 widget/JSON 乱码，只留人话行
+var out: [String] = []
+for line in raw.components(separatedBy: "\n") {
+let l = line.trimmingCharacters(in: .whitespaces)
+if l.isEmpty { continue }
+if l.hasPrefix("{") || l.hasPrefix("[") || l.hasPrefix("}") || l.hasPrefix("]") { continue }
+if l.contains("widget") || l.contains("\"kind\"") || l.contains("assetId")
+|| l.contains("sandbox://") || l.contains("hatch_widget") { continue }
+if l.count > 40 && !l.contains(" ") && !l.contains("，") && !l.contains("。") { continue }
+out.append(l)
+}
+return out.joined(separator: "\n")
+}
 private func parseApprovals(accountKey: String, payload: [String: Any]) {
 var cards: [Approval] = []
 let rawList = payload.arr("approvals").isEmpty ? payload.arr("cards") : payload.arr("approvals")
@@ -755,11 +776,17 @@ let d = o.str("decision", "value", "id")
 if !d.isEmpty { opts.append((d, o.str("label").isEmpty ? d : o.str("label")))}
 }
 if opts.isEmpty { opts = [("allow_once", "批准"), ("deny_once", "拒绝")]}
+let cleanOpts = opts.map { (d, l) -> (String, String) in
+let bad = l.count > 12 || l.contains("{") || l.contains("widget") || l == d
+if d.contains("allow") || d.contains("approve") { return (d, bad ? "批准" : l) }
+if d.contains("deny") || d.contains("reject") { return (d, bad ? "拒绝" : l) }
+return (d, bad ? "确认" : l)
+}
 cards.append(Approval(id: "\(accountKey)|\(aid)", accountKey: accountKey,
 approvalId: aid,
-title: c.str("title").isEmpty ? "批准请求" : c.str("title"),
-detail: c.str("detail", "description", "summary"),
-options: opts))
+title: Self.cleanApprovalText(c.str("title")).isEmpty ? "批准请求" : Self.cleanApprovalText(c.str("title")),
+detail: Self.cleanApprovalText(c.str("detail", "description", "summary")),
+options: cleanOpts))
 }
 approvals.removeAll { $0.accountKey == accountKey}
 approvals.append(contentsOf: cards)
