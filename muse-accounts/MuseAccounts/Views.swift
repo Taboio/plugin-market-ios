@@ -181,10 +181,10 @@ struct Composer: View {
                 }
                 .onChange(of: photo) { _, item in
                     Task {
-                        if let data = try? await item?.loadTransferable(type: Data.self),
-                           let img = UIImage(data: data) {
-                            imageData = img.jpegData(compressionQuality: 0.8)
-                        }
+                        guard let item,
+                              let data = try? await item.loadTransferable(type: Data.self),
+                              let img = UIImage(data: data) else { return }
+                        imageData = img.jpegData(compressionQuality: 0.8)
                     }
                 }
                 TextField("发消息…", text: $text, axis: .vertical)
@@ -416,6 +416,8 @@ struct GroupTab: View {
                 BubbleView(msg: msg)
                 Spacer(minLength: 40)
             }
+        } else {
+            EmptyView()
         }
     }
     private func prepare() async {

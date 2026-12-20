@@ -34,6 +34,13 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+    preBuildScripts:
+      - name: Typecheck diagnostics
+        script: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0 MuseAccounts/*.swift 2>&1 | head -n 60 | while IFS= read -r line; do echo "::error::$line"; done
+          exit 0
 schemes:
   MuseAccounts:
     build:
