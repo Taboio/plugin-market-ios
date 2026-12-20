@@ -152,7 +152,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
             status = "已连接"
             let sub = try await subscribe(sessionId: nil)
             guard sub == 200 else {
-                connected = false; subscribedKeys = []; buffers = []
+                connected = false; subscribedKeys = []; buffers = [:]
                 conn.disconnect(); self.conn = nil
                 throw NSError(domain: "Muse", code: 10,
                               userInfo: [NSLocalizedDescriptionKey: "订阅失败（\(sub)），自动重连"])
