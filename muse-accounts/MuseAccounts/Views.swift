@@ -444,15 +444,12 @@ struct Bubble: View {
 }
 
 struct TypingDots: View {
-    @State private var up = false
     var body: some View {
         HStack(spacing: 5) {
-            ForEach(0..<3, id: \.self) { i in
+            ForEach(0..<3, id: \.self) { _ in
                 Circle().fill(Theme.cyan).frame(width: 7, height: 7)
-                    .offset(y: up ? -5  : 0)
-                    .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.15), value: up)
             }
-        }.onAppear { up = true }
+        }
     }
 }
 
@@ -649,7 +646,7 @@ struct ChatPage: View {
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: 0) {
+                        VStack(spacing: 0) {
                             ForEach(store.chatMessages[listKey] ?? []) { m in
                                 Bubble(msg: m, account: account).id(m.id)
                             }
@@ -664,12 +661,6 @@ struct ChatPage: View {
                     .onChange(of: store.chatMessages[listKey]?.count) { _, _ in
                         let last = store.chatMessages[listKey]?.last
                         guard atBottom || last?.role == "user" else { return }
-                        DispatchQueue.main.async {
-                            proxy.scrollTo("chat-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: store.chatMessages[listKey]?.last?.text) { _, _ in
-                        guard atBottom else { return }
                         DispatchQueue.main.async {
                             proxy.scrollTo("chat-bottom", anchor: .bottom)
                         }
@@ -690,7 +681,11 @@ struct ChatPage: View {
             .ignoresSafeArea(.container, edges: .bottom)
         }
         .preferredColorScheme(Theme.scheme)
-        .task { await store.loadChat(account, sessionId: sessionId) }
+        .task {
+            store.activeChat = (account, sessionId)
+            await store.loadChat(account, sessionId: sessionId)
+        }
+        .onDisappear { store.activeChat = nil }
     }
     private var seed: Int { store.accounts.firstIndex { $0.id == account.id } ?? 0 }
 }
@@ -727,9 +722,10 @@ struct GroupPage: View {
                     }
                 }.padding(.horizontal, 16).padding(.bottom, 10)
             }
+            .background(Theme.bg)
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    VStack(spacing: 0) {
                         if store.groupMessages.isEmpty {
                             emptyRow(store.accounts.isEmpty ? "先去「账号」页添加账号"  : "发一句话，群里全部号同时回复")
                         }
@@ -745,12 +741,6 @@ struct GroupPage: View {
                 }
                 .onChange(of: store.groupMessages.count) { _, _ in
                     guard atBottom || store.groupMessages.last?.role == "user" else { return }
-                    DispatchQueue.main.async {
-                        proxy.scrollTo("group-bottom", anchor: .bottom)
-                    }
-                }
-                .onChange(of: store.groupMessages.last?.text) { _, _ in
-                    guard atBottom else { return }
                     DispatchQueue.main.async {
                         proxy.scrollTo("group-bottom", anchor: .bottom)
                     }

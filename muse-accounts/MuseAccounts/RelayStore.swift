@@ -37,6 +37,8 @@ private var wsTasks: [String: URLSessionWebSocketTask] = [:]
 private var seenFinal = Set<String>() // 回复去重：message_id / 内容指纹
 private var streamMsgId: [String: String] = [:] // accountKey|session -> 流式消息 id
 private var hiddenSessions = Set<String>()
+private var knownGroupSessions = Set<String>() // accountKey|sessionId 群专用会话，不进旁聊列表
+var activeChat: (account: RelayAccount, sessionId: String?)? = nil // 当前打开的单聊，定时同步
 private var hiddenSpaces = Set<String>()
 private var readBaseline: [String: Int] = [:] // session key -> 已读到的服务端未读数
 private var started = false
@@ -50,6 +52,7 @@ tokens[ep.key] = t
 }
 paired = !tokens.isEmpty
 hiddenSessions = Set(UserDefaults.standard.stringArray(forKey: "hiddenSessions") ?? [])
+knownGroupSessions = Set(UserDefaults.standard.stringArray(forKey: "knownGroupSessions") ?? [])
 hiddenSpaces = Set(UserDefaults.standard.stringArray(forKey: "hiddenSpaces") ?? [])
 readBaseline = (UserDefaults.standard.dictionary(forKey: "readBaseline") as? [String: Int]) ?? [:]
 if let d = UserDefaults.standard.data(forKey: "tasks"),
@@ -137,6 +140,8 @@ while let self, !Task.isCancelled {
 try? await Task.sleep(nanoseconds: 6_000_000_000)
 guard self.paired else { continue }
 tick += 1
+await self.loadGroupMessages()
+if let ac = self.activeChat { await self.loadChat(ac.account, sessionId: ac.sessionId, markRead: false) }
 await self.refreshSessions()
 if tick % 5 == 0 { await self.refreshSpaces(scan: false) }
 }
@@ -178,11 +183,11 @@ accountAliases[a.id] = v.id
 }
 }
 relayLabel = label; relayOK = ok
+await ensureGroup()
 await refreshSessions()
 for a in accounts { await loadChat(a, markRead: false) }
 await refreshSpaces()
 await refreshMemory()
-await ensureGroup()
 await refreshApprovals()
 for a in accounts { await loadAvatar(a)}
 }
@@ -200,7 +205,7 @@ let list = obj.arr("sessions").isEmpty ? obj.dict("result").arr("sessions") : ob
 for s in list {
 let sid = s.str("session_id", "id"); if sid.isEmpty { continue}
 let key = "\(a.id)|\(sid)"
-if hiddenSessions.contains(key) { continue}
+if hiddenSessions.contains(key) || knownGroupSessions.contains(key) { continue}
 out.append(SessionInfo(id: key, accountKey: a.id, sessionId: sid,
 title: s.str("title").isEmpty ? "旁聊" : s.str("title"),
 isPrimary: s.bool("is_primary"),
@@ -338,9 +343,12 @@ let cleaned = dedupMsgs(msgs)
 let local = (chatMessages[listKey] ?? []).filter { l in
 let lt = Self.normalizeText(l.text)
 return !cleaned.contains { c in
-c.id == l.id || (c.role == l.role && Self.normalizeText(c.text) == lt
-&& (!lt.isEmpty || !Set(c.mediaPaths.map { ($0 as NSString).lastPathComponent })
-.isDisjoint(with: l.mediaPaths.map { ($0 as NSString).lastPathComponent })))
+if c.id == l.id { return true }
+guard c.role == l.role else { return false }
+let ct = Self.normalizeText(c.text)
+if !lt.isEmpty && !ct.isEmpty && (ct == lt || ct.hasPrefix(lt) || lt.hasPrefix(ct)) { return true }
+return lt.isEmpty && !Set(c.mediaPaths.map { ($0 as NSString).lastPathComponent })
+.isDisjoint(with: l.mediaPaths.map { ($0 as NSString).lastPathComponent })
 }
 }
 chatMessages[listKey] = dedupMsgs(cleaned + local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 })
@@ -512,7 +520,7 @@ func loadGroupMessages() async {
 var msgs: [Msg] = []
 let groupSources = groupIdsByEndpoint["aws"] != nil ? ["aws": groupIdsByEndpoint["aws"]!] : groupIdsByEndpoint
 for (ep, gid) in groupSources {
-let (code, obj) = await api(ep, "GET", "/api/groups/\(gid)/messages?limit=100")
+let (code, obj) = await api(ep, "GET", "/api/groups/\(gid)/messages?limit=500")
 guard code == 200 else { continue }
 for m in obj.arr("messages") {
 let aid = m.str("account_id")
@@ -524,9 +532,27 @@ sessionId: m.str("session_id"), mediaPaths: mediaPaths(m),
 time: m.num("created_at") > 0 ? Date(timeIntervalSince1970: m.num("created_at") / 1000) : Date()))
 }
 }
+// 记住群专用会话，旁聊列表过滤掉（防串话）
+var learned = false
+for m in msgs where !m.sessionId.isEmpty && !m.accountKey.isEmpty {
+if knownGroupSessions.insert("\(m.accountKey)|\(m.sessionId)").inserted { learned = true }
+}
+if learned {
+UserDefaults.standard.set(Array(knownGroupSessions), forKey: "knownGroupSessions")
+sessions.removeAll { knownGroupSessions.contains($0.id) }
+}
+// 顺序以服务端落库序为准，本地未落库的按原相对序追加，不按时间重排（防乱序跳动）
+let cleaned = dedupMsgs(msgs)
 let local = groupMessages.filter { l in
-!msgs.contains { $0.role == l.role && $0.text == l.text && $0.accountKey == l.accountKey } }
-groupMessages = dedupMsgs((msgs + local).sorted { $0.time < $1.time })
+let lt = Self.normalizeText(l.text)
+return !cleaned.contains { c in
+if c.id == l.id { return true }
+guard c.role == l.role && c.accountKey == l.accountKey else { return false }
+let ct = Self.normalizeText(c.text)
+return !lt.isEmpty && !ct.isEmpty && (ct == lt || ct.hasPrefix(lt) || lt.hasPrefix(ct))
+}
+}
+groupMessages = dedupMsgs(cleaned + local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 })
 }
 func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
 if groupIdsByEndpoint.isEmpty { await ensureGroup() }
@@ -708,22 +734,25 @@ let type = e.str("type")
 let aid = e.str("account_id")
 let accountKey = resolveKey(ep, aid)
 let sessionId = e.str("session_id")
+let eventGroupId = e.str("group_id").isEmpty
+&& knownGroupSessions.contains("\(accountKey)|\(sessionId)")
+? groupId : e.str("group_id")
 let payload = e.dict("payload")
 switch type {
 case "delta.text_append":
 replying.insert(accountKey)
 appendStream(accountKey: accountKey, sessionId: sessionId,
-groupId: e.str("group_id"), text: payload.str("text"))
+groupId: eventGroupId, text: payload.str("text"))
 case "delta.message_done":
 if payload.bool("commentary") { return}
 replying.remove(accountKey)
 finishStream(accountKey: accountKey, sessionId: sessionId,
-groupId: e.str("group_id"), payload: payload)
+groupId: eventGroupId, payload: payload)
 markTaskDone(accountKey)
 case "media", "delta.presentation":
 let path = payload.str("relay_path", "url")
 if !path.isEmpty { attachMedia(accountKey: accountKey, sessionId: sessionId,
-groupId: e.str("group_id"), path: path)}
+groupId: eventGroupId, path: path)}
 case "approvals.snapshot":
 parseApprovals(accountKey: accountKey, payload: payload)
 case "approvals.decided":
@@ -734,7 +763,8 @@ case "sessions.updated":
 Task {
 await refreshSessions()
 if let a = accounts.first(where: { $0.id == accountKey}) {
-if !sessionId.isEmpty && sessionId != appSessionId(a) {
+if !sessionId.isEmpty && sessionId != appSessionId(a)
+&& !knownGroupSessions.contains("\(a.id)|\(sessionId)") {
 await loadChat(a, sessionId: sessionId, markRead: false)
 }
 await loadChat(a, markRead: false)
