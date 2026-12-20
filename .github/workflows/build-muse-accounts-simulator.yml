@@ -1,0 +1,72 @@
+name: Build MuseAccounts Simulator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [muse-accounts-build]
+    paths:
+      - "muse-accounts/**"
+      - ".github/workflows/build-muse-accounts-simulator.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-simulator:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "16.4"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate app icon
+        run: swift muse-accounts/scripts/make-icon.swift
+
+      - name: Generate project
+        run: xcodegen generate --spec muse-accounts/project.yml
+
+      - name: Download iOS platform
+        run: xcodebuild -downloadPlatform iOS || true
+
+      - name: Build for iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project muse-accounts/MuseAccounts.xcodeproj \
+            -scheme MuseAccounts \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            -derivedDataPath muse-accounts/build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package simulator .app
+        run: |
+          set -euo pipefail
+          APP_PATH="muse-accounts/build/DerivedData/Build/Products/Debug-iphonesimulator/MuseAccounts.app"
+          test -d "$APP_PATH"
+          plutil -p "$APP_PATH/Info.plist" | grep -E "CFBundleIdentifier|CFBundleExecutable" || true
+          lipo -info "$APP_PATH/MuseAccounts" || true
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/MuseAccounts-simulator.zip"
+          ls -lh dist/
+
+      - name: Upload simulator .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseAccounts-simulator
+          path: dist/MuseAccounts-simulator.zip
+          if-no-files-found: error
