@@ -1,5 +1,4 @@
 import Foundation
-import CFNetwork
 
 typealias LogFn = (String) -> Void
 
@@ -9,18 +8,19 @@ func makeSession(proxy: ProxyConfig) -> URLSession {
     cfg.httpShouldSetCookies = false
     cfg.timeoutIntervalForRequest = 30
     if proxy.type != "none", !proxy.host.isEmpty, proxy.port > 0 {
+        // CFNetwork 代理字典键（常量在 iOS 不可用，用键名字符串）
         var dict: [String: Any] = [:]
         if proxy.type == "http" {
-            dict[kCFNetworkProxiesHTTPEnable as String] = 1
-            dict[kCFNetworkProxiesHTTPProxy as String] = proxy.host
-            dict[kCFNetworkProxiesHTTPPort as String] = proxy.port
-            dict[kCFNetworkProxiesHTTPSEnable as String] = 1
-            dict[kCFNetworkProxiesHTTPSProxy as String] = proxy.host
-            dict[kCFNetworkProxiesHTTPSPort as String] = proxy.port
+            dict["HTTPEnable"] = 1
+            dict["HTTPProxy"] = proxy.host
+            dict["HTTPPort"] = proxy.port
+            dict["HTTPSEnable"] = 1
+            dict["HTTPSProxy"] = proxy.host
+            dict["HTTPSPort"] = proxy.port
         } else if proxy.type == "socks5" {
-            dict[kCFStreamPropertySOCKSProxyHost as String] = proxy.host
-            dict[kCFStreamPropertySOCKSProxyPort as String] = proxy.port
             dict["SOCKSEnable"] = 1
+            dict["SOCKSProxy"] = proxy.host
+            dict["SOCKSPort"] = proxy.port
         }
         cfg.connectionProxyDictionary = dict
     }
