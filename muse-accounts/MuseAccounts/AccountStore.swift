@@ -326,7 +326,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
         guard let conn, let comps = URLComponents(string: url) else { return }
         var path = comps.path
         if let q = comps.query { path += "?\(q)" }
-        let name = comps.pathComponents.last ?? "附件"
+        let name = comps.path.split(separator: "/").last.map(String.init) ?? "附件"
         Task {
             if let resp = try? await conn.call(verb: "GET", path: path), resp.status == 200,
                !resp.body.isEmpty {
