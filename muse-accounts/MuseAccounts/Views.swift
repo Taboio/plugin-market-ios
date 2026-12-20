@@ -1,5 +1,7 @@
+import Foundation
 import SwiftUI
 import PhotosUI
+import UIKit
 
 // UI 照二版预览（深色青蓝液态玻璃）：五栏、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
 enum Theme {
@@ -24,12 +26,28 @@ enum Theme {
     ]
 }
 
+
+// Loose PNG artwork in bundle (Artwork/), cached; asset catalog would
+// recompress these gradients away.
+enum Artwork {
+    private static var cache: [String: UIImage] = [:]
+    static func image(_ name: String) -> Image {
+        if let ui = cache[name] { return Image(uiImage: ui) }
+        if let ui = UIImage(named: name) { cache[name] = ui; return Image(uiImage: ui) }
+        return Image(systemName: "photo")
+    }
+}
+
 struct BgView: View {
     var name: String
     var body: some View {
         ZStack {
             Theme.bg
-            Image(name).resizable().scaledToFill().opacity(0.9)
+            GeometryReader { geo in
+                Artwork.image(name).resizable().scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped().opacity(0.9)
+            }
             RadialGradient(colors: [Theme.blue.opacity(0.35), .clear],
                            center: .topTrailing, startRadius: 10, endRadius: 420)
             RadialGradient(colors: [Theme.cyan.opacity(0.22), .clear],
@@ -55,14 +73,14 @@ struct Orb: View {
     var seed: Int = 0
     var size: CGFloat = 50
     var busy: Bool = false
-    var imageData: Data? = nil
+    var imageData: Optional<Data> = nil
     @State private var morph = false
     var body: some View {
         ZStack {
-            if let imageData, let ui = UIImage(data: imageData) {
+            if let d = imageData, let ui = UIImage(data: d) {
                 Image(uiImage: ui).resizable().scaledToFill()
             } else {
-                Image("orb-\(abs(seed) % 6 + 1)").resizable().scaledToFill()
+                Artwork.image("orb-\(abs(seed) % 6 + 1)").resizable().scaledToFill()
             }
         }
         .frame(width: size, height: size)
@@ -128,6 +146,7 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 tabBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             if !store.toast.isEmpty {
                 VStack {
                     Spacer()
@@ -148,14 +167,14 @@ struct RootView: View {
         HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(tabs[tab].0).font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.ink)
-                Text(tabs[tab].1).font(.system(size: 13)).foregroundColor(Theme.muted)
+                Text(tabs[tab].1).font(.system(size: 13)).foregroundColor(Theme.muted).lineLimit(1)
             }
             Spacer()
             HStack(spacing: 7) {
                 Circle().fill(store.relayOK ? Theme.ok  : Theme.warn)
                     .frame(width: 8, height: 8)
                     .shadow(color: store.relayOK ? Theme.ok  : Theme.warn, radius: 5)
-                Text(store.relayLabel).font(.system(size: 12))
+                Text(store.relayLabel).font(.system(size: 12)).lineLimit(1)
                     .foregroundColor(Color(red: 0.75, green: 0.91, blue: 1))
             }
             .padding(.horizontal, 12).padding(.vertical, 8)

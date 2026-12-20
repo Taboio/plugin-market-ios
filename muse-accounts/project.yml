@@ -7,8 +7,8 @@ options:
 settings:
   base:
     PRODUCT_NAME: MuseAccounts
-    MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "2.0.1"
+    CURRENT_PROJECT_VERSION: "10"
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -42,7 +42,7 @@ targets:
     preBuildScripts:
       - name: Typecheck diagnostics
         script: |
-          if [ ! -f MuseAccounts/Assets.xcassets/bg-msg.imageset/bg-msg.png ]; then pip3 install --quiet --break-system-packages numpy pillow && python3 scripts/make_assets.py; fi
+          if [ ! -f MuseAccounts/Artwork/bg-msg.png ]; then pip3 install --quiet --break-system-packages numpy pillow && python3 scripts/make_assets.py; fi
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun swiftc -typecheck -sdk "$SDK" -target arm64-apple-ios17.0 MuseAccounts/Models.swift MuseAccounts/RelayStore.swift MuseAccounts/Views.swift MuseAccounts/MuseAccountsApp.swift 2>&1 | grep -E "error:|warning:" | head -n 40 | while IFS= read -r line; do echo "::error::$line"; done
           exit 0

@@ -2,11 +2,13 @@
 """Generate real high-res dark cyan/blue liquid-glass artwork for MuseAccounts.
 6 backgrounds 1600x3200 + 6 orb avatar textures 720x720.
 All artwork is genuinely used by the UI (named imagesets)."""
-import json, math, os
+import json, math, os, shutil
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
-ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "MuseAccounts", "Assets.xcassets")
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.join(BASE, "MuseAccounts", "Artwork")
+XCASSETS = os.path.join(BASE, "MuseAccounts", "Assets.xcassets")
 W, H = 1600, 3200
 
 def hexc(s): return np.array([int(s[i:i+2],16) for i in (0,2,4)], dtype=np.float32)
@@ -103,13 +105,13 @@ def make_orb(idx, hi, lo):
     return Image.fromarray(out,"RGBA")
 
 def save_imageset(name, im):
-    d = os.path.join(ROOT, name+".imageset"); os.makedirs(d, exist_ok=True)
-    fn = name+".png"; path=os.path.join(d,fn)
+    # Loose PNG resources (not asset catalog): actool recompresses gradients
+    # to ~1.4MB total; loose files keep the real artwork bytes in the IPA.
+    os.makedirs(ROOT, exist_ok=True)
+    fn = name+".png"; path=os.path.join(ROOT,fn)
     im.save(path, "PNG", compress_level=6)
-    contents = {"images":[{"filename":fn,"idiom":"universal","scale":"1x"}],
-                "info":{"author":"xcode","version":1},
-                "properties":{"template-rendering-intent":"original"}}
-    with open(os.path.join(d,"Contents.json"),"w") as f: json.dump(contents,f,indent=2)
+    stale = os.path.join(XCASSETS, name+".imageset")
+    if os.path.isdir(stale): shutil.rmtree(stale)
     return path, os.path.getsize(path)
 
 if __name__ == "__main__":
