@@ -2,8 +2,17 @@ import Foundation
 
 typealias LogFn = (String) -> Void
 
+// URLSession 复用：每次连接新建会重做 TLS 握手，重连/预热都慢一截
+private var sessionCache: [String: URLSession] = [:]
+private let sessionCacheLock = NSLock()
 func makeSession(proxy: ProxyConfig) -> URLSession {
+    let cacheKey = "\(proxy.type)|\(proxy.host)|\(proxy.port)"
+    sessionCacheLock.lock()
+    if let cached = sessionCache[cacheKey] { sessionCacheLock.unlock(); return cached }
+    sessionCacheLock.unlock()
     let cfg = URLSessionConfiguration.ephemeral
+    cfg.httpMaximumConnectionsPerHost = 6
+    cfg.timeoutIntervalForResource = 60
     cfg.httpCookieStorage = nil
     cfg.httpShouldSetCookies = false
     cfg.timeoutIntervalForRequest = 30
@@ -24,7 +33,9 @@ func makeSession(proxy: ProxyConfig) -> URLSession {
         }
         cfg.connectionProxyDictionary = dict
     }
-    return URLSession(configuration: cfg)
+    let session = URLSession(configuration: cfg)
+    sessionCacheLock.lock(); sessionCache[cacheKey] = session; sessionCacheLock.unlock()
+    return session
 }
 
 // HTTPS 控制面：登录链 + auth/check + session + hatch/token（docs/protocol-login.md）

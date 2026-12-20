@@ -11,7 +11,7 @@ enum Theme {
                                           startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
-struct AmbientBackground: View {
+struct AmbientBackground: View, Equatable {   // Equatable：增量刷屏时背景不重算
     var body: some View {
         ZStack {
             Color(.systemGroupedBackground)
@@ -167,9 +167,19 @@ struct ApprovalCardView: View {
 
 struct BubbleView: View {
     let msg: ChatMessage
+    // 图片只解码一次并缓存，增量刷屏时别每帧重新解码
+    private static let imageCache = NSCache<NSString, UIImage>()
+    private var cachedImage: UIImage? {
+        guard let data = msg.imageData else { return nil }
+        let key = msg.id as NSString
+        if let img = Self.imageCache.object(forKey: key) { return img }
+        guard let img = UIImage(data: data) else { return nil }
+        Self.imageCache.setObject(img, forKey: key)
+        return img
+    }
     var body: some View {
         VStack(alignment: msg.role == "user" ? .trailing : .leading, spacing: 6) {
-            if let data = msg.imageData, let img = UIImage(data: data) {
+            if let img = cachedImage {
                 Image(uiImage: img).resizable().scaledToFit()
                     .frame(maxWidth: 240).clipShape(RoundedRectangle(cornerRadius: 16))
             }
@@ -497,7 +507,7 @@ struct ChatView: View {
                                          : loadNote)
                                         .font(.subheadline).foregroundStyle(.secondary)
                                         .multilineTextAlignment(.center)
-                                    Button("重新加载历史") { Task { await prepare() } }
+                                    Button("重新加载历史") { Task { await prepare(force: true) } }
                                         .buttonStyle(.bordered)
                                 }
                             }
@@ -531,7 +541,12 @@ struct ChatView: View {
                 }
                 .onChange(of: msgs.count) { _, _ in
                     if let last = msgs.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                        proxy.scrollTo(last.id, anchor: .bottom)
+                    }
+                }
+                .onChange(of: msgs.last?.text.count ?? 0) { _, _ in
+                    if let last = msgs.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
@@ -557,12 +572,13 @@ struct ChatView: View {
         }
     }
 
-    private func prepare() async {
-        loading = true
+    private func prepare(force: Bool = false) async {
+        loading = msgs.isEmpty
         runtime.ensureConnected()
-        // 最多等 20 秒连上再拉历史；等不到也先显示空状态+状态条，连接在后台继续
-        for _ in 0..<40 where !runtime.connected {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        // 最多等 5 秒连上；等不到先显示已有消息+状态条，连接在后台继续，
+        // 连上后 onChange 会自动同步历史，不阻塞界面
+        for _ in 0..<50 where !runtime.connected {
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         store.save()
         // 进会话时主会话 id 可能还没拉到：连接后补齐，避免历史 key 对不上空白
@@ -574,7 +590,7 @@ struct ChatView: View {
             if !activeSessionId.isEmpty {
                 try? await runtime.subscribe(sessionId: activeSessionId)
             }
-            let ok = await runtime.loadHistory(sessionId: activeSessionId)
+            let ok = await runtime.loadHistory(sessionId: activeSessionId, force: force)
             loadNote = ok ? "" : "历史没拉到（看「我的→协议日志」），可以直接在下面发消息。"
         } else {
             loadNote = "还没连上：\(runtime.status)"
@@ -591,7 +607,7 @@ struct GroupTab: View {
     private var members: [AccountRuntime] {
         store.runtimes.filter { store.groupIds.contains($0.id) }
     }
-    private var merged: [ChatMessage] {
+    private var mergedMessages: [ChatMessage] {
         var all: [ChatMessage] = []
         for rt in members {
             all += rt.messages[rt.account.groupSessionId] ?? []
@@ -607,7 +623,8 @@ struct GroupTab: View {
         }
     }
     var body: some View {
-        NavigationStack {
+        let merged = mergedMessages   // 一次 body 只算一次合并排序，别每处引用都重算
+        return NavigationStack {
             VStack(spacing: 0) {
                 memberBar
                 if members.count < 2 {
@@ -667,7 +684,12 @@ struct GroupTab: View {
                         }
                         .onChange(of: merged.count) { _, _ in
                             if let last = merged.last {
-                                withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                                proxy.scrollTo(last.id, anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: merged.last?.text.count ?? 0) { _, _ in
+                            if let last = merged.last {
+                                proxy.scrollTo(last.id, anchor: .bottom)
                             }
                         }
                     }
@@ -740,13 +762,18 @@ struct GroupTab: View {
         }
     }
     private func prepare() async {
-        for rt in members {
-            if rt.account.groupSessionId.isEmpty {
-                rt.account.groupSessionId = UUID().uuidString.lowercased()
+        // 各成员并行预热：连接+订阅同时进行，历史后台拉，不串行堵群聊打开
+        await withTaskGroup(of: Void.self) { group in
+            for rt in members {
+                if rt.account.groupSessionId.isEmpty {
+                    rt.account.groupSessionId = UUID().uuidString.lowercased()
+                }
+                rt.ensureConnected()
+                group.addTask {
+                    try? await rt.subscribe(sessionId: rt.account.groupSessionId)
+                    _ = await rt.loadHistory(sessionId: rt.account.groupSessionId)
+                }
             }
-            rt.ensureConnected()
-            try? await rt.subscribe(sessionId: rt.account.groupSessionId)
-            _ = await rt.loadHistory(sessionId: rt.account.groupSessionId)
         }
         store.save()
     }
@@ -759,7 +786,7 @@ struct GroupTab: View {
                     guard let last = (other.messages[other.account.groupSessionId] ?? [])
                         .last(where: { $0.role == "assistant" && $0.done && !$0.text.isEmpty })
                     else { return nil }
-                    return "【群聊里 \(other.account.name) 上一条回复】\n\(String(last.text.prefix(600)))"
+                    return "【群聊里 \(other.account.name) 上一条回复】\n\(String(last.text.prefix(240)))"
                 }
                 extra = others.joined(separator: "\n\n")
             }

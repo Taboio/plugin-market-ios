@@ -15,7 +15,13 @@ final class AccountRuntime: ObservableObject, Identifiable {
     var conn: HatchConnection?
     var http: HatchHTTP?
     private var buffers: [String: Data] = [:]
-    private var seenLines = Set<String>()
+    private var seenLineHashes = Set<UInt64>()
+    private var pendingDelta: [String: String] = [:]   // 增量合并缓冲，60ms 刷一次屏
+    private var deltaFlushTask: Task<Void, Never>?
+    private var sessionsInFlight = false
+    private var lastSessionsAt = Date.distantPast
+    private var historyInFlight = Set<String>()
+    private var lastHistoryAt: [String: Date] = [:]
     private var pingTimer: Timer?
     private var connectTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -101,9 +107,14 @@ final class AccountRuntime: ObservableObject, Identifiable {
             reconnectAttempt = 0
             status = "已连接"
             try await subscribe(sessionId: nil)
-            await loadIdentity()
-            await loadSessions()
             startKeepalive()
+            // 名称头像/会话列表后台并行拉，不堵连接就绪和发消息
+            Task { await loadIdentity() }
+            Task { await loadSessions(force: true) }
+            // 预热群聊会话订阅，进群聊/发群消息不用现等订阅
+            if !account.groupSessionId.isEmpty {
+                Task { try? await subscribe(sessionId: account.groupSessionId) }
+            }
         } catch {
             if Self.isCancelled(error) {
                 // 页面切走等取消不算连接失败，不显示「已取消」，保活循环会重试
@@ -124,7 +135,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
 
     private func startKeepalive() {
         pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 40, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.pingOrReconnect() }
         }
         refreshTask?.cancel()
@@ -142,11 +153,12 @@ final class AccountRuntime: ObservableObject, Identifiable {
     }
 
     private func pingOrReconnect() async {
-        guard connected, let conn else { return }
+        // 正在回复说明通道有流量，心跳别去抢发送队列
+        guard connected, !replying, let conn else { return }
         let ok = await withTaskGroup(of: Bool.self) { group in
             group.addTask { (try? await conn.call(verb: "POST", path: "/api/ping", body: [:])) != nil }
             group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
                 return false
             }
             let first = await group.next() ?? false
@@ -196,8 +208,8 @@ final class AccountRuntime: ObservableObject, Identifiable {
     // 发消息前等连接+订阅就绪（全局订阅必备，会话订阅 404=新会话待创建，不拦）
     private func waitReady(sessionId: String) async -> Bool {
         ensureConnected()
-        for _ in 0..<60 where !connected {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+        for _ in 0..<300 where !connected {
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard connected else { return false }
         _ = try? await subscribe(sessionId: nil)
@@ -208,19 +220,23 @@ final class AccountRuntime: ObservableObject, Identifiable {
     private func feed(_ data: Data, key: String) {
         var buf = buffers[key] ?? Data()
         buf += data
-        while let nl = buf.firstIndex(of: 0x0A) {
-            let line = Data(buf[..<nl])
-            buf = Data(buf[buf.index(after: nl)...])
-            handleLine(line)
+        var start = buf.startIndex
+        while let nl = buf[start...].firstIndex(of: 0x0A) {
+            handleLine(Data(buf[start..<nl]))
+            start = buf.index(after: nl)
         }
-        buffers[key] = buf
+        buffers[key] = start == buf.startIndex ? buf : Data(buf[start...])
     }
 
     private func handleLine(_ line: Data) {
-        guard !line.isEmpty, let text = String(data: line, encoding: .utf8) else { return }
-        if seenLines.contains(text) { return }
-        seenLines.insert(text)
-        if seenLines.count > 4000 { seenLines.removeAll() }
+        guard !line.isEmpty else { return }
+        // 去重只存行哈希，不存整行文本（transcript 行很大，存原文又占内存又慢）
+        var hash: UInt64 = 1469598103934665603
+        for b in line { hash = (hash ^ UInt64(b)) &* 1099511628211 }
+        if seenLineHashes.contains(hash) { return }
+        seenLineHashes.insert(hash)
+        if seenLineHashes.count > 8000 { seenLineHashes.removeAll() }
+        guard let text = String(data: line, encoding: .utf8) else { return }
         let obj = jsonObject(line)
         guard (obj["type"] as? String) == "event" else { return }
         let event = obj["event"] as? String ?? ""
@@ -249,27 +265,45 @@ final class AccountRuntime: ObservableObject, Identifiable {
                     "error": ["code": "unsupported", "message": "client has no device commands"]])
             }
         case "sessions.updated":
-            Task { await loadSessions() }
+            Task { await loadSessions() }   // 内部节流，回复期间不抢队列
         default:
             break
         }
     }
 
+    // 增量先攒进缓冲，60ms 合并刷一次：逐 token 改 @Published 会让
+    // 整个列表（群聊还要排序合并）每字重排，MainActor 队列越积越慢。
     private func appendDelta(sessionId: String, text: String) {
         guard !text.isEmpty else { return }
-        replying = true
-        var list = messages[sessionId] ?? []
-        if var last = list.last, last.role == "assistant", !last.done {
-            last.text += text
-            list[list.count - 1] = last
-        } else {
-            list.append(ChatMessage(role: "assistant", text: text,
-                                    accountId: account.id, done: false))
+        if !replying { replying = true }
+        pendingDelta[sessionId, default: ""] += text
+        guard deltaFlushTask == nil else { return }
+        deltaFlushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            guard let self else { return }
+            self.deltaFlushTask = nil
+            self.flushDelta()
         }
-        messages[sessionId] = list
+    }
+
+    private func flushDelta() {
+        guard !pendingDelta.isEmpty else { return }
+        let pending = pendingDelta; pendingDelta = [:]
+        for (sessionId, text) in pending {
+            var list = messages[sessionId] ?? []
+            if var last = list.last, last.role == "assistant", !last.done {
+                last.text += text
+                list[list.count - 1] = last
+            } else {
+                list.append(ChatMessage(role: "assistant", text: text,
+                                        accountId: account.id, done: false))
+            }
+            messages[sessionId] = list
+        }
     }
 
     private func finishMessage(sessionId: String, payload: [String: Any]) {
+        flushDelta()   // 先把攒着的增量刷出来，再用 transcript 校正
         let status = payload["status"] as? String ?? ""
         // transcript 权威全文
         var fullText = ""
@@ -439,8 +473,12 @@ final class AccountRuntime: ObservableObject, Identifiable {
         log("名称头像已同步：\(account.name)")
     }
 
-    func loadSessions() async {
-        guard let conn else { return }
+    func loadSessions(force: Bool = false) async {
+        guard let conn, !sessionsInFlight else { return }
+        // 节流：20 秒内不重复拉，回复期间不拉（别和发消息抢发送队列）
+        if !force, replying || Date().timeIntervalSince(lastSessionsAt) < 20 { return }
+        sessionsInFlight = true
+        defer { sessionsInFlight = false; lastSessionsAt = Date() }
         guard let resp = try? await conn.call(verb: "GET", path: "/api/session/list"),
               resp.status == 200 else { return }
         let result = jsonObject(resp.body).dict("result")
@@ -454,9 +492,15 @@ final class AccountRuntime: ObservableObject, Identifiable {
     }
 
     @discardableResult
-    func loadHistory(sessionId: String) async -> Bool {
+    func loadHistory(sessionId: String, force: Bool = false) async -> Bool {
         guard let conn else { log("历史未拉：还没连接"); return false }
-        var path = "/chat/history?limit=50"
+        // 节流：同会话 20 秒内不重复拉、同时只拉一份，历史同步不阻塞收发
+        if historyInFlight.contains(sessionId) { return true }
+        if !force, let last = lastHistoryAt[sessionId],
+           Date().timeIntervalSince(last) < 20 { return true }
+        historyInFlight.insert(sessionId)
+        defer { historyInFlight.remove(sessionId); lastHistoryAt[sessionId] = Date() }
+        var path = "/chat/history?limit=30"
         if !sessionId.isEmpty { path += "&session_id=\(sessionId)" }
         guard let resp = try? await conn.call(verb: "GET", path: path) else {
             log("历史拉取失败：通道无响应")
@@ -652,6 +696,13 @@ final class Store: ObservableObject {
         get { Set(UserDefaults.standard.stringArray(forKey: "sharedMemoryInjected") ?? []) }
         set { UserDefaults.standard.set(Array(newValue), forKey: "sharedMemoryInjected") }
     }
+    private var lastExtraHash: [String: UInt64] = [:]   // 群聊他人回复没变就不重复注入
+    // 稳定哈希（String.hashValue 每次启动都变，会导致共享记忆每次重启重注入、变慢）
+    static func stableHash(_ s: String) -> UInt64 {
+        var h: UInt64 = 1469598103934665603
+        for b in s.utf8 { h = (h ^ UInt64(b)) &* 1099511628211 }
+        return h
+    }
 
     init() {
         sharedMemoryEnabled = UserDefaults.standard.bool(forKey: "sharedMemoryEnabled")
@@ -666,14 +717,25 @@ final class Store: ObservableObject {
         var parts: [String] = []
         let memory = sharedMemory.trimmingCharacters(in: .whitespacesAndNewlines)
         if sharedMemoryEnabled, !memory.isEmpty {
-            let key = "\(runtime.id)|\(sessionId)|\(memory.hashValue)"
+            let key = "\(runtime.id)|\(sessionId)|\(Self.stableHash(memory))"
             if !injectedKeys.contains(key) {
                 var keys = injectedKeys; keys.insert(key); injectedKeys = keys
-                parts.append("【共享记忆·大号小号融合】下面这份记忆是我的两个 Muse 账号共用的，请记住并按它回答，之后不用复述：\n\(memory)")
-                log("共享记忆已注入 \(runtime.account.name)")
+                // 注入体积封顶，太长会拖慢首字；超长部分请在「我的」里精简共享记忆
+                let capped = memory.count > 4000 ? String(memory.prefix(4000)) : memory
+                parts.append("【共享记忆·大号小号融合】下面这份记忆是我的两个 Muse 账号共用的，请记住并按它回答，之后不用复述：\n\(capped)")
+                log("共享记忆已注入 \(runtime.account.name)（\(capped.count) 字）")
             }
         }
-        if !extra.isEmpty { parts.append(extra) }
+        if !extra.isEmpty {
+            // 他人上一条回复每条消息都重复注入会让上下文越滚越大、越回越慢；
+            // 内容没变就跳过，变了才注入（封顶 800 字）
+            let h = Self.stableHash(extra)
+            let k = "\(runtime.id)|\(sessionId)"
+            if lastExtraHash[k] != h {
+                lastExtraHash[k] = h
+                parts.append(String(extra.prefix(800)))
+            }
+        }
         if parts.isEmpty { return text }
         return parts.joined(separator: "\n\n") + "\n\n【我这次说的话】\n" + text
     }
@@ -684,14 +746,12 @@ final class Store: ObservableObject {
         log("共享记忆已标记重新同步，下次发消息注入两个账号")
     }
 
+    private static let logFormatter: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
+    }()
     func log(_ s: String) {
-        let line = "\(Self.time()) \(s)"
-        logs.append(line)
-        if logs.count > 500 { logs.removeFirst(logs.count - 500) }
-    }
-    private static func time() -> String {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        return f.string(from: Date())
+        logs.append("\(Self.logFormatter.string(from: Date())) \(s)")
+        if logs.count > 300 { logs.removeFirst(logs.count - 300) }
     }
 
     func load() {
@@ -703,6 +763,8 @@ final class Store: ObservableObject {
         let saved = UserDefaults.standard.stringArray(forKey: "groupIds") ?? []
         let valid = saved.filter { id in runtimes.contains { $0.id == id } }
         groupIds = valid.isEmpty ? Array(runtimes.prefix(2).map { $0.id }) : valid
+        // 连接预热：App 一打开就把所有账号连上订阅好，进群聊不用现等
+        for rt in runtimes { rt.ensureConnected() }
     }
     func save() {
         let accounts = runtimes.map { $0.account }
