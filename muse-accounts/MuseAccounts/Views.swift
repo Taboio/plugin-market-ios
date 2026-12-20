@@ -55,7 +55,7 @@ struct Orb: View {
     var seed: Int = 0
     var size: CGFloat = 50
     var busy: Bool = false
-    var imageData: Data ? = nil
+    var imageData: Data? = nil
     @State private var morph = false
     var body: some View {
         ZStack {
@@ -250,67 +250,10 @@ struct MessagesPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                GlassCard {
-                    VStack(spacing: 0) {
-                        if store.accounts.isEmpty { emptyRow("还没有账号，去「账号」页添加") }
-                        ForEach(Array(store.accounts.enumerated()), id: \.element.id) { i, a in
-                            if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
-                            Button { chatAccount = a } label: {
-                                HStack(spacing: 13) {
-                                    Orb(seed: i, busy: store.replying.contains(a.id),
-                                        imageData: store.avatarCache[a.id])
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        HStack(spacing: 8) {
-                                            Text(a.displayName).font(.system(size: 16, weight: .semibold))
-                                                .foregroundColor(Theme.ink)
-                                            Tag(text: a.online ? "在线"  : "连接中", ok: a.online)
-                                        }
-                                        Text(lastText(a)).font(.system(size: 13))
-                                            .foregroundColor(Theme.muted).lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Text(a.endpoint == "aws" ? "AWS"  : "CF")
-                                        .font(.system(size: 12)).foregroundColor(Theme.faint)
-                                }
-                                .padding(15).contentShape(Rectangle())
-                            }
-                        }
-                    }
-                }
+                accountsCard
                 sectionTitle("旁聊")
-                GlassCard {
-                    VStack(spacing: 0) {
-                        let sides = store.sessions.filter { !$0.isPrimary }
-                        if sides.isEmpty { emptyRow("暂无旁聊") }
-                        ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
-                            if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
-                            HStack(spacing: 13) {
-                                Orb(seed: i + 3, size: 42)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(s.title).font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Theme.ink).lineLimit(1)
-                                    Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
-                                        .font(.system(size: 13)).foregroundColor(Theme.muted)
-                                }
-                                Spacer()
-                                if s.unread > 0 {
-                                    Text("\(s.unread)").font(.system(size: 12, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(minWidth: 20, minHeight: 20)
-                                        .background(Theme.grad).clipShape(Capsule())
-                                }
-                            }.padding(14)
-                        }
-                    }
-                }
-                Button(role: .destructive) { confirmClear = true } label: {
-                    Text("清理全部消息").font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(Theme.danger).frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(Theme.danger.opacity(0.10))
-                        .clipShape(RoundedRectangle(cornerRadius: 24))
-                        .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.danger.opacity(0.35)))
-                }.padding(.top, 16)
+                sidesCard
+                clearButton
             }
             .padding(.horizontal, 16).padding(.bottom, 16)
         }
@@ -320,8 +263,80 @@ struct MessagesPage: View {
             Button("取消", role: .cancel) {}
         }
     }
+    private var accountsCard: some View {
+        GlassCard {
+            VStack(spacing: 0) {
+                if store.accounts.isEmpty { emptyRow("还没有账号，去「账号」页添加") }
+                ForEach(Array(store.accounts.enumerated()), id: \.element.id) { i, a in
+                    accountRow(i, a)
+                }
+            }
+        }
+    }
+    @ViewBuilder private func accountRow(_ i: Int, _ a: RelayAccount) -> some View {
+        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
+        Button { chatAccount = a } label: {
+            HStack(spacing: 13) {
+                Orb(seed: i, busy: store.replying.contains(a.id),
+                    imageData: store.avatarCache[a.id])
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(a.displayName).font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(Theme.ink)
+                        Tag(text: a.online ? "在线" : "连接中", ok: a.online)
+                    }
+                    Text(lastText(a)).font(.system(size: 13))
+                        .foregroundColor(Theme.muted).lineLimit(1)
+                }
+                Spacer()
+                Text(a.endpoint == "aws" ? "AWS" : "CF")
+                    .font(.system(size: 12)).foregroundColor(Theme.faint)
+            }
+            .padding(15).contentShape(Rectangle())
+        }
+    }
+    private var sidesCard: some View {
+        GlassCard {
+            VStack(spacing: 0) {
+                let sides = store.sessions.filter { !$0.isPrimary }
+                if sides.isEmpty { emptyRow("暂无旁聊") }
+                ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
+                    sideRow(i, s)
+                }
+            }
+        }
+    }
+    @ViewBuilder private func sideRow(_ i: Int, _ s: SessionInfo) -> some View {
+        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
+        HStack(spacing: 13) {
+            Orb(seed: i + 3, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.title).font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(Theme.ink).lineLimit(1)
+                Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
+                    .font(.system(size: 13)).foregroundColor(Theme.muted)
+            }
+            Spacer()
+            if s.unread > 0 {
+                Text("\(s.unread)").font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 20, minHeight: 20)
+                    .background(Theme.grad).clipShape(Capsule())
+            }
+        }.padding(14)
+    }
+    private var clearButton: some View {
+        Button(role: .destructive) { confirmClear = true } label: {
+            Text("清理全部消息").font(.system(size: 15, weight: .semibold))
+                .foregroundColor(Theme.danger).frame(maxWidth: .infinity)
+                .padding(.vertical, 15)
+                .background(Theme.danger.opacity(0.10))
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.danger.opacity(0.35)))
+        }.padding(.top, 16)
+    }
     private func lastText(_ a: RelayAccount) -> String {
-        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步"  : "正在连接中转…")
+        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步" : "正在连接中转…")
     }
 }
 
