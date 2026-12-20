@@ -6,28 +6,28 @@ import UIKit
 // UI 照二版预览（深色青蓝液态玻璃）：五栏、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
 enum Theme {
     static var style: String { UserDefaults.standard.string(forKey: "bgStyle") ?? "white" }
-    static var isWhite: Bool { style != "dark" }
-    static var bg: Color { isWhite ? .white : Color(red: 0.02, green: 0.04, blue: 0.08) }
-    static var ink: Color { isWhite ? Color(red: 0.08, green: 0.12, blue: 0.20) : Color(red: 0.92, green: 0.96, blue: 1.0) }
-    static var muted: Color { isWhite ? Color(red: 0.38, green: 0.47, blue: 0.58) : Color(red: 0.56, green: 0.70, blue: 0.80) }
-    static var faint: Color { isWhite ? Color(red: 0.58, green: 0.66, blue: 0.75) : Color(red: 0.36, green: 0.49, blue: 0.58) }
-    static let cyan = Color(red: 0.13, green: 0.83, blue: 0.93)
-    static let blue = Color(red: 0.23, green: 0.51, blue: 0.96)
-    static let ok = Color(red: 0.20, green: 0.83, blue: 0.60)
-    static let warn = Color(red: 0.98, green: 0.75, blue: 0.14)
-    static let danger = Color(red: 0.98, green: 0.44, blue: 0.52)
-    static var line: Color { isWhite ? Color.black.opacity(0.08) : Color(red: 0.67, green: 0.88, blue: 1.0).opacity(0.18) }
-    static let grad = LinearGradient(colors: [cyan, blue], startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let orbGrads: [[Color]] = [
-        [Color(red: 0.40, green: 0.91, blue: 0.98), Color(red: 0.15, green: 0.39, blue: 0.92)],
-        [Color(red: 0.37, green: 0.92, blue: 0.83), Color(red: 0.06, green: 0.65, blue: 0.91)],
-        [Color(red: 0.58, green: 0.77, blue: 0.99), Color(red: 0.39, green: 0.40, blue: 0.95)],
-        [Color(red: 0.13, green: 0.83, blue: 0.93), Color(red: 0.08, green: 0.72, blue: 0.65)],
-        [Color(red: 0.49, green: 0.83, blue: 0.99), Color(red: 0.11, green: 0.31, blue: 0.85)],
-        [Color(red: 0.65, green: 0.95, blue: 0.99), Color(red: 0.03, green: 0.57, blue: 0.70)],
-    ]
+    static var isDark: Bool { style == "dark" }
+    static var isWhite: Bool { !isDark }
+    static var scheme: ColorScheme { isDark ? .dark : .light }
+    static var bg: Color { style == "dark" ? Color(red:0.02,green:0.04,blue:0.08) : style == "lightblue" ? Color(red:0.90,green:0.95,blue:1.0) : .white }
+    static var bgGrad: [Color] { style == "dark" ? [Color(red:0.02,green:0.05,blue:0.10),Color(red:0.01,green:0.02,blue:0.05)] : style == "lightblue" ? [Color(red:0.82,green:0.91,blue:1.0),Color(red:0.95,green:0.98,blue:1.0)] : [.white,Color(red:0.96,green:0.98,blue:1.0)] }
+    static var ink: Color { isDark ? Color(red:0.92,green:0.96,blue:1.0) : Color(red:0.07,green:0.11,blue:0.20) }
+    static var muted: Color { isDark ? Color(red:0.56,green:0.70,blue:0.80) : Color(red:0.36,green:0.45,blue:0.57) }
+    static var faint: Color { isDark ? Color(red:0.36,green:0.49,blue:0.58) : Color(red:0.55,green:0.63,blue:0.73) }
+    static let cyan = Color(red:0.05,green:0.65,blue:0.85)
+    static let blue = Color(red:0.15,green:0.42,blue:0.95)
+    static let ok = Color(red:0.05,green:0.65,blue:0.42)
+    static let warn = Color(red:0.85,green:0.55,blue:0.05)
+    static let danger = Color(red:0.90,green:0.25,blue:0.35)
+    static var line: Color { isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09) }
+    static var card: [Color] { isDark ? [Color.white.opacity(0.10),Color.white.opacity(0.04)] : [.white.opacity(0.92),Color(red:0.97,green:0.99,blue:1.0).opacity(0.85)] }
+    static var field: Color { isDark ? Color.black.opacity(0.35) : Color(red:0.94,green:0.96,blue:0.99) }
+    static var chip: Color { isDark ? Color.white.opacity(0.10) : Color(red:0.92,green:0.95,blue:1.0) }
+    static var bubble: [Color] { isDark ? [Color.white.opacity(0.13),Color.white.opacity(0.05)] : [.white,Color(red:0.95,green:0.98,blue:1.0)] }
+    static var tabBg: [Color] { isDark ? [Color.white.opacity(0.14),Color.white.opacity(0.06)] : [.white.opacity(0.95),Color(red:0.94,green:0.97,blue:1.0).opacity(0.92)] }
+    static var shadow: Color { isDark ? .black.opacity(0.45) : .black.opacity(0.10) }
+    static let grad = LinearGradient(colors:[cyan,blue],startPoint:.topLeading,endPoint:.bottomTrailing)
 }
-
 
 // Loose PNG artwork in bundle (Artwork/), cached; asset catalog would
 // recompress these gradients away.
@@ -46,24 +46,13 @@ struct BgView: View {
     @AppStorage("bgStyle") private var bgStyle = "white"
     var body: some View {
         ZStack {
-            Theme.bg
-            if bgStyle == "white" {
-                LinearGradient(colors: [.white, Color(red: 0.94, green: 0.97, blue: 1.0)],
-                               startPoint: .top, endPoint: .bottom)
-            } else if bgStyle == "lightblue" {
-                LinearGradient(colors: [Color(red: 0.85, green: 0.93, blue: 1.0),
-                                        Color(red: 0.96, green: 0.98, blue: 1.0)],
-                               startPoint: .top, endPoint: .bottom)
-            } else {
-            GeometryReader { geo in
-                Artwork.image(name).resizable().scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped().opacity(0.9)
-            }
-            RadialGradient(colors: [Theme.blue.opacity(0.35), .clear],
-                           center: .topTrailing, startRadius: 10, endRadius: 420)
-            RadialGradient(colors: [Theme.cyan.opacity(0.22), .clear],
-                           center: .leading, startRadius: 10, endRadius: 380)
+            LinearGradient(colors: Theme.bgGrad, startPoint: .top, endPoint: .bottom)
+            if bgStyle == "dark" {
+                GeometryReader { geo in
+                    Artwork.image(name).resizable().scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped().opacity(0.85)
+                }
             }
         }.ignoresSafeArea()
     }
@@ -73,14 +62,10 @@ struct GlassCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         content
-            .background(LinearGradient(colors: Theme.isWhite
-                ? [Color.white.opacity(0.85), Color(red: 0.95, green: 0.98, blue: 1.0).opacity(0.7)]
-                : [Color(red: 0.63, green: 0.86, blue: 1).opacity(0.13),
-                   Color(red: 0.63, green: 0.86, blue: 1).opacity(0.04)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            .background(LinearGradient(colors: Theme.card, startPoint: .topLeading, endPoint: .bottomTrailing))
             .clipShape(RoundedRectangle(cornerRadius: 24))
             .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.line, lineWidth: 1))
-            .shadow(color: .black.opacity(0.28), radius: 17, y: 7)
+            .shadow(color: Theme.shadow, radius: 14, y: 5)
     }
 }
 
@@ -89,7 +74,6 @@ struct Orb: View {
     var size: CGFloat = 50
     var busy: Bool = false
     var imageData: Optional<Data> = nil
-    @State private var morph = false
     var body: some View {
         ZStack {
             if let d = imageData, let ui = UIImage(data: d) {
@@ -99,12 +83,10 @@ struct Orb: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * (morph ? 0.58  : 0.42)))
-        .shadow(color: busy ? Theme.cyan.opacity(0.8)  : .black.opacity(0.4),
-                radius: busy ? 13  : 8, y: 4)
-        .scaleEffect(morph ? 1.04  : 0.97)
-        .animation(.easeInOut(duration: busy ? 0.8  : 3.5).repeatForever(autoreverses: true), value: morph)
-        .onAppear { morph = true }
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.42))
+        .overlay(RoundedRectangle(cornerRadius: size * 0.42)
+            .stroke(busy ? Theme.cyan : Theme.line, lineWidth: busy ? 2 : 1))
+        .shadow(color: Theme.shadow, radius: 6, y: 3)
     }
 }
 
@@ -167,20 +149,19 @@ struct RootView: View {
                 tabBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .ignoresSafeArea(.container, edges: .bottom)
-            if !store.toast.isEmpty {
+                        if !store.toast.isEmpty {
                 VStack {
                     Spacer()
                     Text(store.toast).font(.system(size: 14)).foregroundColor(Theme.ink)
                         .padding(.horizontal, 18).padding(.vertical, 11)
-                        .background(Color(red: 0.03, green: 0.10, blue: 0.17).opacity(0.9))
+                        .background(Theme.chip)
                         .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
                         .padding(.bottom, 86)
                 }.transition(.opacity)
             }
             if !store.paired { PairView() }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.scheme)
         .task { await store.start() }
         .fullScreenCover(item: $chatTarget) { t in ChatPage(account: t.account, sessionId: t.sessionId, title: t.title) }
     }
@@ -196,10 +177,10 @@ struct RootView: View {
                     .frame(width: 8, height: 8)
                     .shadow(color: store.relayOK ? Theme.ok  : Theme.warn, radius: 5)
                 Text(store.relayLabel).font(.system(size: 12)).lineLimit(1)
-                    .foregroundColor(Color(red: 0.75, green: 0.91, blue: 1))
+                    .foregroundColor(Theme.ink)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.08))
+            .background(Theme.chip)
             .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 10)
@@ -228,302 +209,10 @@ struct RootView: View {
                 .padding(.horizontal, 6)
             }
             .frame(height: 64)
-            .background(LinearGradient(colors: [Color(red: 0.75, green: 0.92, blue: 1).opacity(0.18),
-                                                Color(red: 0.47, green: 0.75, blue: 1).opacity(0.07)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing))
-            .clipShape(Capsule())
-            .overlay(Capsule().stroke(Color(red: 0.75, green: 0.92, blue: 1).opacity(0.3)))
-            .shadow(color: .black.opacity(0.45), radius: 21, y: 9)
-        }
-        .frame(height: 64)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
-    }
-}
-
-struct PairView: View {
-    @EnvironmentObject var store: RelayStore
-    @State private var code = ""
-    @State private var busy = false
-    @State private var err = ""
-    var body: some View {
-        ZStack {
-            BgView(name: "bg-me")
-            VStack(spacing: 18) {
-                Orb(seed: 0, size: 92, busy: true)
-                Text("叠号Muse").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.ink)
-                Text("输入配对码，连接中转服务器\n多号同时在线，记忆融合不限号")
-                    .multilineTextAlignment(.center).foregroundColor(Theme.muted)
-                    .font(.system(size: 14)).lineSpacing(5)
-                TextField("6 位配对码", text: $code)
-                    .keyboardType(.numberPad).multilineTextAlignment(.center)
-                    .font(.system(size: 26, weight: .bold)).foregroundColor(Theme.ink)
-                    .padding(.vertical, 16)
-                    .background(Color(red: 0.02, green: 0.06, blue: 0.11).opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.line))
-                    .padding(.horizontal, 44)
-                if !err.isEmpty { Text(err).foregroundColor(Theme.danger).font(.system(size: 13)) }
-                Button {
-                    busy = true; err = ""
-                    Task {
-                        let ok = await store.pair(code: code.trimmingCharacters(in: .whitespaces))
-                        busy = false
-                        if !ok { err = "配对码不对，或中转连不上" }
-                    }
-                } label: {
-                    Text(busy ? "连接中…"  : "连接中转").font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(Theme.grad).clipShape(Capsule())
-                        .shadow(color: Theme.cyan.opacity(0.45), radius: 12, y: 5)
-                }
-                .padding(.horizontal, 44).disabled(busy || code.count < 4)
-            }
-        }
-    }
-}
-
-struct MessagesPage: View {
-    @EnvironmentObject var store: RelayStore
-    @Binding var chatTarget: ChatTarget?
-    @State private var confirmClear = false
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                accountsCard
-                sectionTitle("旁聊")
-                sidesCard
-                clearButton
-            }
-            .padding(.horizontal, 16).padding(.bottom, 16)
-        }
-        .refreshable { await store.refreshAll() }
-        .confirmationDialog("清理全部消息？", isPresented: $confirmClear) {
-            Button("清理", role: .destructive) { Task { await store.clearMessages() } }
-            Button("取消", role: .cancel) {}
-        }
-    }
-    private var accountsCard: some View {
-        GlassCard {
-            VStack(spacing: 0) {
-                if store.accounts.isEmpty { emptyRow("还没有账号，去「账号」页添加") }
-                ForEach(Array(store.accounts.enumerated()), id: \.element.id) { i, a in
-                    accountRow(i, a)
-                }
-            }
-        }
-    }
-    @ViewBuilder private func accountRow(_ i: Int, _ a: RelayAccount) -> some View {
-        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
-        Button { chatTarget = ChatTarget(account: a) } label: {
-            HStack(spacing: 13) {
-                Orb(seed: i, busy: store.replying.contains(a.id),
-                    imageData: store.avatarCache[a.id])
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(a.displayName).font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(Theme.ink)
-                        Tag(text: a.online ? "在线" : "连接中", ok: a.online)
-                    }
-                    Text(lastText(a)).font(.system(size: 13))
-                        .foregroundColor(Theme.muted).lineLimit(1)
-                }
-                Spacer()
-                Text(a.endpoint == "aws" ? "AWS" : "CF")
-                    .font(.system(size: 12)).foregroundColor(Theme.faint)
-            }
-            .padding(15).contentShape(Rectangle())
-        }
-    }
-    private var sidesCard: some View {
-        GlassCard {
-            VStack(spacing: 0) {
-                let sides = store.sessions.filter { !$0.isPrimary }
-                if sides.isEmpty { emptyRow("暂无旁聊") }
-                ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
-                    sideRow(i, s)
-                }
-            }
-        }
-    }
-    @ViewBuilder private func sideRow(_ i: Int, _ s: SessionInfo) -> some View {
-        if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
-        Button {
-            store.markRead(s)
-            if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
-                chatTarget = ChatTarget(account: a, sessionId: s.sessionId, title: s.title)
-            }
-        } label: {
-        HStack(spacing: 13) {
-            Orb(seed: i + 3, size: 42)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(s.title).font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(Theme.ink).lineLimit(1)
-                Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
-                    .font(.system(size: 13)).foregroundColor(Theme.muted)
-            }
-            Spacer()
-            if s.unread > 0 {
-                Text("\(s.unread)").font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white)
-                    .frame(minWidth: 20, minHeight: 20)
-                    .background(Theme.grad).clipShape(Capsule())
-            }
-            Image(systemName: "chevron.right").font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Theme.faint)
-        }.padding(14).contentShape(Rectangle())
-        }
-    }
-    private var clearButton: some View {
-        Button(role: .destructive) { confirmClear = true } label: {
-            Text("清理全部消息").font(.system(size: 15, weight: .semibold))
-                .foregroundColor(Theme.danger).frame(maxWidth: .infinity)
-                .padding(.vertical, 15)
-                .background(Theme.danger.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 24))
-                .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.danger.opacity(0.35)))
-        }.padding(.top, 16)
-    }
-    private func lastText(_ a: RelayAccount) -> String {
-        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步" : "正在连接中转…")
-    }
-}
-
-struct Bubble: View {
-    @EnvironmentObject var store: RelayStore
-    var msg: Msg
-    var account: RelayAccount?
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            if msg.role == "user" { Spacer(minLength: 40) }
-            if msg.role != "user" {
-                VStack(spacing: 4) {
-                    Orb(seed: seed, size: 42, busy: !msg.done,
-                        imageData: account.flatMap { store.avatarCache[$0.id] })
-                    Text(account?.displayName ?? "").font(.system(size : 11))
-                        .foregroundColor(Theme.muted).lineLimit(1)
-                }.frame(width: 52)
-            }
-            VStack(alignment: msg.role == "user" ? .trailing  : .leading, spacing: 8) {
-                if !msg.text.isEmpty {
-                    Text(msg.text).font(.system(size: 15)).lineSpacing(4)
-                        .foregroundColor(msg.role == "user" ? .white  : Theme.ink)
-                        .padding(.horizontal, 15).padding(.vertical, 12)
-                        .background(msg.role == "user"
-                            ? AnyShapeStyle(LinearGradient(colors : [Color(red: 0.06, green: 0.65, blue: 0.91),
-                                                                    Color(red: 0.15, green: 0.39, blue: 0.92)],
-                                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-                            : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.63, green: 0.86, blue: 1).opacity(0.16),
-                                                                    Color(red: 0.63, green: 0.86, blue: 1).opacity(0.05)],
-                                                           startPoint: .topLeading, endPoint: .bottomTrailing)))
-                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                        .overlay(RoundedRectangle(cornerRadius: 22)
-                            .stroke(msg.role == "user" ? Color.clear  : Theme.line))
-                        .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4)  : .clear, radius: 13, y: 5)
-                }
-                ForEach(msg.mediaPaths, id: \.self) { path in
-                    MediaImage(accountKey: msg.accountKey, path: path)
-                }
-                if !msg.done && msg.text.isEmpty {
-                    TypingDots().padding(.horizontal, 15).padding(.vertical, 12)
-                        .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
-                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                }
-            }
-            if msg.role != "user" { Spacer(minLength: 40) }
-            if msg.role == "user" {
-                VStack(spacing: 4) {
-                    Orb(seed: 5, size: 42)
-                    Text("小木").font(.system(size: 11)).foregroundColor(Theme.muted)
-                }.frame(width: 52)
-            }
-        }
-        .padding(.vertical, 7)
-    }
-    private var seed: Int { store.accounts.firstIndex { $0.id == msg.accountKey } ?? 0 }
-}
-
-struct TypingDots: View {
-    @State private var up = false
-    var body: some View {
-        HStack(spacing: 5) {
-            ForEach(0..<3, id: \.self) { i in
-                Circle().fill(Theme.cyan).frame(width: 7, height: 7)
-                    .offset(y: up ? -5  : 0)
-                    .animation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true).delay(Double(i) * 0.15), value: up)
-            }
-        }.onAppear { up = true }
-    }
-}
-
-struct MediaImage: View {
-    @EnvironmentObject var store: RelayStore
-    var accountKey: String
-    var path: String
-    @State private var full = false
-    var body: some View {
-        Group {
-            if let d = store.mediaCache[accountKey + "|" + path], let ui = UIImage(data: d) {
-                Image(uiImage: ui).resizable().scaledToFit()
-                    .frame(maxWidth: 260, maxHeight: 320)
-                    .clipShape(RoundedRectangle(cornerRadius: 18))
-                    .onTapGesture { full = true }
-                    .fullScreenCover(isPresented: $full) {
-                        ZStack {
-                            Color.black.ignoresSafeArea()
-                            Image(uiImage: ui).resizable().scaledToFit()
-                        }.onTapGesture { full = false }
-                    }
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView().tint(Theme.cyan)
-                    Text("图片加载中…").font(.system(size: 13)).foregroundColor(Theme.muted)
-                }
-                .padding(14)
-                .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 18))
-            }
-        }
-        .task { await store.loadMedia(accountKey: accountKey, path: path) }
-    }
-}
-
-struct Composer: View {
-    @Binding var text: String
-    var placeholder: String
-    var onSend: (Data?) -> Void
-    @State private var pickerItem: PhotosPickerItem?
-    @State private var imageData: Data?
-    var body: some View {
-        HStack(spacing: 7) {
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Image(systemName: imageData == nil ? "plus"  : "photo.fill")
-                    .font(.system(size: 18, weight: .bold)).foregroundColor(.white)
-                    .frame(width: 42, height: 42).background(Theme.grad).clipShape(Circle())
-                    .shadow(color: Theme.cyan.opacity(0.45), radius: 9, y: 3)
-            }
-            TextField(placeholder, text: $text, axis: .vertical)
-                .lineLimit(1...4).font(.system(size: 15)).foregroundColor(Theme.ink)
-                .padding(.horizontal, 16).padding(.vertical, 11)
-                .background(Color(red: 0.02, green: 0.06, blue: 0.11).opacity(0.45))
-                .clipShape(RoundedRectangle(cornerRadius: 21))
-            Button {
-                let img = imageData; imageData = nil; pickerItem = nil
-                onSend(img)
-            } label: {
-                Image(systemName: "arrow.up").font(.system(size: 18, weight: .bold))
-                    .foregroundColor(.white).frame(width: 42, height: 42)
-                    .background(Theme.grad).clipShape(Circle())
-                    .shadow(color: Theme.cyan.opacity(0.45), radius: 9, y: 3)
-            }
-        }
-        .padding(7)
-        .background(LinearGradient(colors: [Color(red: 0.75, green: 0.92, blue: 1).opacity(0.16),
-                                            Color(red: 0.63, green: 0.86, blue: 1).opacity(0.06)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+            .background(LinearGradient(colors: Theme.tabBg, startPoint: .topLeading, endPoint: .bottomTrailing))
         .clipShape(RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.line))
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
+        .shadow(color: Theme.shadow, radius: 14, y: 6)
         .onChange(of: pickerItem) { _, item in
             Task {
                 guard let item, let d = try? await item.loadTransferable(type : Data.self),
@@ -554,7 +243,7 @@ struct ApprovalCardView: View {
                             .foregroundColor(primary ? .white  : Theme.ink)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .background(primary ? AnyShapeStyle(Theme.grad)
-                                                : AnyShapeStyle(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10)))
+                                                : AnyShapeStyle(Theme.chip))
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(primary ? Color.clear  : Theme.line))
                     }
@@ -591,7 +280,7 @@ struct ChatPage: View {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 17, weight: .bold))
                             .foregroundColor(Theme.ink).frame(width: 40, height: 40)
-                            .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
+                            .background(Theme.chip)
                             .clipShape(Circle())
                     }
                     Orb(seed: seed, size: 42, busy: store.replying.contains(account.id),
@@ -620,12 +309,9 @@ struct ChatPage: View {
                                 .onDisappear { atBottom = false }
                         }.padding(.horizontal, 16)
                     }
-                    .onChange(of: store.chatMessages[listKey]?.last?.id) { _, _ in
-                        // 只在本来就在底部时跟随新消息，不自己滚动打扰看记录
-                        if atBottom {
-                            withAnimation(.easeOut(duration: 0.25)) {
-                                proxy.scrollTo("chat-bottom", anchor: .bottom)
-                            }
+                    .onChange(of: store.chatMessages[listKey]?.count) { _, _ in
+                        DispatchQueue.main.async {
+                            proxy.scrollTo("chat-bottom", anchor: .bottom)
                         }
                     }
                     .onAppear {
@@ -642,7 +328,7 @@ struct ChatPage: View {
                 .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.scheme)
         .task { await store.loadChat(account, sessionId: sessionId) }
     }
     private var seed: Int { store.accounts.firstIndex { $0.id == account.id } ?? 0 }
@@ -672,7 +358,7 @@ struct GroupPage: View {
                             .background(mention?.id == a.id
                                 ? AnyShapeStyle(LinearGradient(colors : [Theme.cyan.opacity(0.4), Theme.blue.opacity(0.4)],
                                                                startPoint: .leading, endPoint: .trailing))
-                                : AnyShapeStyle(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.08)))
+                                : AnyShapeStyle(Theme.chip))
                             .clipShape(Capsule())
                             .overlay(Capsule().stroke(mention?.id == a.id ? Theme.cyan  : Theme.line))
                             .shadow(color: mention?.id == a.id ? Theme.cyan.opacity(0.45)  : .clear, radius: 9)
@@ -696,11 +382,9 @@ struct GroupPage: View {
                             .onDisappear { atBottom = false }
                     }.padding(.horizontal, 16)
                 }
-                .onChange(of: store.groupMessages.last?.id) { _, _ in
-                    if atBottom {
-                        withAnimation(.easeOut(duration: 0.25)) {
-                            proxy.scrollTo("group-bottom", anchor: .bottom)
-                        }
+                .onChange(of: store.groupMessages.count) { _, _ in
+                    DispatchQueue.main.async {
+                        proxy.scrollTo("group-bottom", anchor: .bottom)
                     }
                 }
                 .onAppear { proxy.scrollTo("group-bottom", anchor: .bottom) }
@@ -821,7 +505,7 @@ struct AddAccountView: View {
                     } label: {
                         Text("选择 \(c.str("name").isEmpty ? c.str("account_id", "id")  : c.str("name"))")
                             .foregroundColor(Theme.ink).frame(maxWidth: .infinity).padding(.vertical, 13)
-                            .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
+                            .background(Theme.chip)
                             .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
                     }
                 }
@@ -849,14 +533,14 @@ struct AddAccountView: View {
                 Spacer()
             }.padding(20)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(Theme.scheme)
     }
     private func field(_ ph: String, _ v: Binding<String>, _ kb: UIKeyboardType) -> some View {
         TextField(ph, text: v).keyboardType(kb).autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .font(.system(size: 16)).foregroundColor(Theme.ink)
             .padding(.horizontal, 16).padding(.vertical, 15)
-            .background(Color(red: 0.02, green: 0.06, blue: 0.11).opacity(0.5))
+            .background(Theme.field)
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.line))
     }
@@ -989,7 +673,7 @@ struct MePage: View {
                                     .padding(.trailing, -12)
                             }
                             ZStack {
-                                Circle().fill(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.13))
+                                Circle().fill(Theme.chip)
                                 Circle().stroke(Theme.cyan, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                                 Image(systemName: "plus").foregroundColor(Theme.cyan)
                             }.frame(width: 44, height: 44).padding(.leading, 16)
@@ -1006,7 +690,7 @@ struct MePage: View {
                                 .frame(minHeight: 84).scrollContentBackground(.hidden)
                                 .font(.system(size: 14)).foregroundColor(Theme.ink)
                                 .padding(10)
-                                .background(Color(red: 0.02, green: 0.06, blue: 0.11).opacity(0.45))
+                                .background(Theme.field)
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
                             Button {
@@ -1026,7 +710,7 @@ struct MePage: View {
                             TextField("发布任务：想让哪个号做什么…", text: $taskTitle, axis: .vertical)
                                 .lineLimit(1...3).font(.system(size: 15)).foregroundColor(Theme.ink)
                                 .padding(.horizontal, 14).padding(.vertical, 12)
-                                .background(Color(red: 0.02, green: 0.06, blue: 0.11).opacity(0.45))
+                                .background(Theme.field)
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.line))
                             HStack(spacing: 8) {
@@ -1043,7 +727,7 @@ struct MePage: View {
                                     }
                                     .foregroundColor(Theme.ink)
                                     .padding(.horizontal, 14).padding(.vertical, 10)
-                                    .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
+                                    .background(Theme.chip)
                                     .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
                                 }
                                 Spacer()
@@ -1092,20 +776,25 @@ struct MePage: View {
                     VStack(spacing: 0) {
                         settingRow("通知", "批准卡、回复完成第一时间提醒")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("背景").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.ink)
-                                Text("默认白色，可换").font(.system(size: 13)).foregroundColor(Theme.muted)
-                            }
-                            Spacer()
-                            ForEach([("white", "白色"), ("lightblue", "浅蓝"), ("dark", "深色")], id: \.0) { opt in
-                                Button(opt.1) { bgStyle = opt.0 }
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(bgStyle == opt.0 ? .white : Theme.ink)
-                                    .padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(bgStyle == opt.0 ? AnyShapeStyle(Theme.grad)
-                                                : AnyShapeStyle(Color.black.opacity(0.05)))
-                                    .clipShape(Capsule())
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("外观主题").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.ink)
+                            HStack(spacing: 10) {
+                                ForEach([("white", "纯白"), ("lightblue", "浅蓝"), ("dark", "深色青蓝")], id: \.0) { opt in
+                                    Button { bgStyle = opt.0 } label: {
+                                        VStack(spacing: 8) {
+                                            RoundedRectangle(cornerRadius: 14)
+                                                .fill(opt.0 == "dark"
+                                                    ? LinearGradient(colors: [Color(red:0.02,green:0.10,blue:0.20),Color(red:0.05,green:0.35,blue:0.55)], startPoint: .top, endPoint: .bottom)
+                                                    : opt.0 == "lightblue"
+                                                    ? LinearGradient(colors: [Color(red:0.82,green:0.91,blue:1.0),.white], startPoint: .top, endPoint: .bottom)
+                                                    : LinearGradient(colors: [.white,Color(red:0.95,green:0.97,blue:1.0)], startPoint: .top, endPoint: .bottom))
+                                                .frame(height: 54)
+                                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(bgStyle == opt.0 ? Theme.cyan : Theme.line, lineWidth: bgStyle == opt.0 ? 2.5 : 1))
+                                            Text(opt.1).font(.system(size: 13, weight: .semibold))
+                                                .foregroundColor(bgStyle == opt.0 ? Theme.cyan : Theme.ink)
+                                        }.frame(maxWidth: .infinity)
+                                    }
+                                }
                             }
                         }.padding(15)
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)

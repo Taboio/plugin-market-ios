@@ -121,14 +121,19 @@ return data
 }
 
 // MARK: 启动 / 刷新
+private var refreshing = false
 func start() async {
 guard paired else { return}
-if !started { started = true}
-await refreshAll()
 for ep in Self.endpoints where tokens[ep.key] != nil { connectWS(ep.key)}
+if started { return }
+started = true
+await refreshAll()
 }
 
 func refreshAll() async {
+if refreshing { return }
+refreshing = true
+defer { refreshing = false }
 var all: [RelayAccount] = []
 var label = "未连接"; var ok = false
 for ep in Self.endpoints {
@@ -151,7 +156,7 @@ for a in all {
 let k = a.email.isEmpty ? a.id : a.email.lowercased()
 if seen.insert(k).inserted { dedup.append(a)}
 }
-accounts = dedup
+if !dedup.isEmpty || accounts.isEmpty { accounts = dedup }
 relayLabel = label; relayOK = ok
 await refreshSessions()
 await refreshSpaces()
@@ -173,10 +178,10 @@ if hiddenSessions.contains(key) { continue}
 out.append(SessionInfo(id: key, accountKey: a.id, sessionId: sid,
 title: s.str("title").isEmpty ? "旁聊" : s.str("title"),
 isPrimary: s.bool("is_primary"),
-unread: displayUnread(key: key, server: Int(s.num("unread_count")))))
+unread: displayUnread(key: key, server: Int(s.num("unread_count"))), serverUnread: Int(s.num("unread_count"))))
 }
 }
-sessions = out
+if !out.isEmpty || sessions.isEmpty { sessions = out }
 }
 
 func displayUnread(key: String, server: Int) -> Int {
@@ -186,9 +191,8 @@ return max(0, server - base)
 }
 func saveBaseline() { UserDefaults.standard.set(readBaseline, forKey: "readBaseline") }
 func markRead(_ s: SessionInfo) {
-// 服务端未读不随打开清零，本地记基线：点进即清零，之后只显示新增
-let cur = sessions.first(where: { $0.id == s.id })?.unread ?? s.unread
-readBaseline[s.id] = (readBaseline[s.id] ?? 0) + cur
+let cur = sessions.first(where: { $0.id == s.id })?.serverUnread ?? s.serverUnread
+readBaseline[s.id] = cur
 saveBaseline()
 if let i = sessions.firstIndex(where: { $0.id == s.id }) { sessions[i].unread = 0 }
 }
@@ -205,7 +209,7 @@ out.append(SpaceItem(id: key, name: s.str("name", "title"),
 desc: s.str("summary", "desc"), endpoint: ep.key))
 }
 }
-spaces = out
+if !out.isEmpty || spaces.isEmpty { spaces = out }
 }
 
 func refreshMemory() async {
@@ -250,6 +254,7 @@ return s
 }
 func loadChat(_ a: RelayAccount, sessionId: String? = nil) async {
 let sid = sessionId ?? appSessionId(a)
+if let s = sessions.first(where: { $0.accountKey == a.id && $0.sessionId == sid }) { markRead(s) }
 let listKey = sessionId == nil ? a.id : a.id + "|" + sid
 let (code, obj) = await api(a.endpoint, "GET",
 "/api/accounts/\(a.accountId)/history?session_id=\(sid)&limit=50")
@@ -279,11 +284,18 @@ if !p.isEmpty { out.append(p)}
 }
 }
 }
-return Array(Set(out))
+var seenBase = Set<String>(); var dedup: [String] = []
+for p in out { let b = (p as NSString).lastPathComponent; if seenBase.insert(b).inserted { dedup.append(p) } }
+return dedup
 }
 // 文本去重：整段重复、逐句重复、逐行重复都压掉（定稿/历史拼接常见）
 static func normalizeText(_ raw: String) -> String {
-var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+var t = raw
+if let r = t.range(of: "【我这次说的话】") { t = String(t[r.upperBound...]) }
+else if t.contains("【群聊里上一条回复】") || t.contains("【共享记忆】") { return "" }
+t = t.replacingOccurrences(of: "\\[\\[hatch_widget:[^\\]]+\\]\\]", with: "", options: .regularExpression)
+t = t.replacingOccurrences(of: "sandbox://\\S+", with: "", options: .regularExpression)
+t = t.trimmingCharacters(in: .whitespacesAndNewlines)
 // 整段重复 2/3/4 遍（无分隔拼接）只留一遍，反复压到不再重复
 var changed = true
 while changed {
@@ -380,11 +392,13 @@ guard !polling.contains("group") else { return }
 polling.insert("group")
 Task {
 defer { polling.remove("group") }
-for _ in 0..<50 {
+let before = groupMessages.filter { $0.role == "assistant" }.count
+for _ in 0..<75 {
 try? await Task.sleep(nanoseconds: 1_200_000_000)
 await loadGroupMessages()
-if replying.isEmpty { break }
+if groupMessages.filter({ $0.role == "assistant" }).count > before && replying.isEmpty { break }
 }
+replying = []
 }
 }
 
@@ -428,14 +442,13 @@ let key = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id ?? ""
 msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(ep + "|" + gid + "|" + aid + "|" + String(m.str("text").prefix(80))) : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"), accountKey: key,
-sessionId: m.str("session_id"), mediaPaths: mediaPaths(m)))
+sessionId: m.str("session_id"), mediaPaths: mediaPaths(m),
+time: m.num("created_at") > 0 ? Date(timeIntervalSince1970: m.num("created_at") / 1000) : Date()))
 }
 }
-// 本地刚发的用户消息保留（服务端落库后去重）
-let local = groupMessages.filter { $0.role == "user" &&
-!msgs.contains { $0.role == "user" && $0.text == $0.text && $0.id == $0.id } }
-groupMessages = dedupMsgs(msgs + local.filter { l in
-!msgs.contains { $0.role == "user" && $0.text == l.text }})
+let local = groupMessages.filter { l in
+!msgs.contains { $0.role == l.role && $0.text == l.text && $0.accountKey == l.accountKey } }
+groupMessages = dedupMsgs((msgs + local).sorted { $0.time < $1.time })
 }
 func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
 if groupIdsByEndpoint.isEmpty { await ensureGroup() }
@@ -539,7 +552,7 @@ _ = await api(a.endpoint, "DELETE",
 showToast("已删除旁聊「\(s.title)」")
 }
 func clearMessages() async {
-for s in sessions { readBaseline[s.id] = (readBaseline[s.id] ?? 0) + s.unread }
+for s in sessions { readBaseline[s.id] = s.serverUnread }
 saveBaseline()
 for i in sessions.indices { sessions[i].unread = 0 }
 chatMessages = [:]; groupMessages = []; seenFinal = []
@@ -648,7 +661,6 @@ if !sessionId.isEmpty && sessionId != appSessionId(a) {
 await loadChat(a, sessionId: sessionId)
 }
 await loadGroupMessages()
-if replying.contains(accountKey) { replying.remove(accountKey) }
 }
 await refreshSessions()
 }

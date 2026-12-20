@@ -84,6 +84,7 @@ struct SessionInfo: Identifiable, Equatable {
     var title: String
     var isPrimary: Bool
     var unread: Int
+    var serverUnread: Int = 0
 }
 
 struct Approval: Identifiable, Equatable {
