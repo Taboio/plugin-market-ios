@@ -11,7 +11,7 @@ enum Keychain {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(add as CFDictionary, nil)
     }
-    static func load(_ key: String) -> Data ? {
+    static func load(_ key: String) -> Data? {
         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrAccount as String: key]
         q[kSecReturnData as String] = true

@@ -92,7 +92,7 @@ private func base(_ ep: String) -> String {
 Self.endpoints.first { $0.key == ep }?.base ?? Self.endpoints[0].base
 }
 @discardableResult
-func api(_ ep: String, _ method: String, _ path: String, body: [String: Any] ? = nil) async -> (Int, [String : Any]) {
+func api(_ ep: String, _ method: String, _ path: String, body: [String: Any]? = nil) async -> (Int, [String : Any]) {
 guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return (0, [:])}
 var req = URLRequest(url: url)
 req.httpMethod = method
@@ -107,7 +107,7 @@ let (data, resp) = try await URLSession.shared.data(for: req)
 return ((resp as? HTTPURLResponse)?.statusCode ?? 0, jsonObject(data))
 } catch { return (0, ["error": error.localizedDescription])}
 }
-func apiData(_ ep: String, _ path: String) async -> Data ? {
+func apiData(_ ep: String, _ path: String) async -> Data? {
 guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return nil}
 var req = URLRequest(url: url)
 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
