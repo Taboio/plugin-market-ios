@@ -32,3 +32,11 @@ GitHub Actions 定时任务 `.github/workflows/sync-skills.yml` 每天北京时�
 抓 awesome-muse-skills 最新 `skills.json`，跑 `scripts/sync_skills.py` 更新
 `data/skills.json`（保留已有中文简介）、分类表和 App 内置兜底快照，
 有变化才提交。新技能详情全文由 App 经 API 实时拉取，中文全文走 API 预翻译（lang=zh）。
+
+## 1.4.0（2026-12-20）
+- 导入区 Tab：2560 导入技能云端拉取索引缓存、详情点开拉中文全文（plugin-market-api /api/skill?path=...&lang=zh，Workers AI 翻译+D1 缓存），简介批量翻译（/api/translate）。分类归并 16 组中文分类管理。
+- 每日新技能自动导入：App 打开自动拉上游 skills.json + skills-imported.json 新列表，不需确认；装到 Muse 才走讲清点头流程。
+- 后台更新：GET /api/app-version 返回最新版+说明+下载地址；App 打开检查、弹窗提示，下载 IPA 保存到文件后用爱思助手签名安装。下载走 /api/app-download 代理，网盘 token 只在 Worker secret 不暴露。
+- 以后每次打包：IPA 传网盘后 PUT /api/app-version（Bearer 管理令牌，存 plugin-market-api/app-admin.json 600）更新 version/notes/driveKey/size。
+- 设置 Tab：版本/build、检查更新、仓库地址（可点开/复制）、配对管理、数据来源、技能/已装数、关于。Tab：推荐/全部/导入区/已装/设置；使用方法在首页精选卡按钮单独页。
+- 详情页统一预览样机样式：返回+分类、大图标+名+分类·来源、整宽蓝色获取按钮、中文全文/看原文分段切换。

@@ -4,14 +4,16 @@ import UIKit
 enum Tab: String, CaseIterable {
     case recommend = "推荐"
     case all = "全部"
+    case imported = "导入区"
     case installed = "已装"
-    case howto = "怎么装"
+    case settings = "设置"
     var icon: String {
         switch self {
         case .recommend: return "star"
         case .all: return "square.grid.2x2"
-        case .installed: return "tray.and.arrow.down"
-        case .howto: return "questionmark.circle"
+        case .imported: return "tray.and.arrow.down"
+        case .installed: return "checkmark.circle"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -26,6 +28,8 @@ struct Palette {
     var text: Color { dark ? .white : Color(red: 0.11, green: 0.11, blue: 0.12) }
     var sub: Color { dark ? Color(red: 0.6, green: 0.6, blue: 0.62) : Color(red: 0.43, green: 0.43, blue: 0.45) }
 }
+
+struct ShareItem: Identifiable { var url: URL; var id: String { url.path } }
 
 struct ContentView: View {
     @State private var store = Store()
@@ -75,6 +79,17 @@ struct ContentView: View {
             }
             if splash { splashView }
         }
+        .alert("有新版本 \(store.appUpdate?.version ?? "")",
+               isPresented: $store.showUpdateAlert) {
+            Button("立即更新") { Task { await store.downloadUpdate() } }
+            Button("稍后", role: .cancel) { store.dismissUpdate() }
+        } message: {
+            Text("\(store.appUpdate?.notes ?? "")\n下载后保存到「文件」，再用爱思助手签名安装（未签名 IPA 不能直接覆盖安装）。")
+        }
+        .sheet(item: Binding(get: { store.downloadedIPA.map { ShareItem(url: $0) } },
+                             set: { if $0 == nil { store.downloadedIPA = nil } })) { item in
+            ShareSheet(url: item.url)
+        }
         .sheet(isPresented: $showOnboarding) {
             OnboardingView(store: store, pal: pal)
                 .presentationDetents([.medium, .large])
@@ -89,6 +104,8 @@ struct ContentView: View {
             FrameRateBooster.shared.start()
             store.loadBundled()
             await store.refresh()
+            await store.refreshImported()
+            await store.checkAppVersion()
             try? await Task.sleep(nanoseconds: 900_000_000)
             withAnimation(.easeOut(duration: 0.45)) { splash = false }
             if !store.onboarded { showOnboarding = true }
@@ -104,8 +121,9 @@ struct ContentView: View {
         switch tab {
         case .recommend: RecommendView(store: store, pal: pal) { switchTab(.all) }
         case .all: AllView(store: store, pal: pal)
+        case .imported: ImportedView(store: store, pal: pal)
         case .installed: InstalledView(store: store, pal: pal)
-        case .howto: HowToView(store: store, pal: pal)
+        case .settings: SettingsView(store: store, pal: pal)
         }
     }
 
@@ -116,7 +134,7 @@ struct ContentView: View {
 
     private var pageHeader: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(tab == .all ? "全部技能" : tab == .installed ? "已装技能" : "怎么装")
+            Text(tab == .all ? "全部技能" : tab == .imported ? "导入区" : tab == .installed ? "已装技能" : "设置")
                 .font(.system(size: 28, weight: .bold)).foregroundStyle(pal.text)
             if tab == .installed, store.paired {
                 Text("\(store.installedCount) 个")
@@ -124,7 +142,7 @@ struct ContentView: View {
             }
             Spacer()
             Circle().fill(store.syncing ? Color.orange : Color.green).frame(width: 7, height: 7)
-            Text(store.syncing ? "同步中…" : (store.lastSync.isEmpty ? "实时同步" : "已同步 \(store.lastSync)"))
+            Text(store.syncing ? "同步中…" : (store.lastSync.isEmpty ? "本地数据" : "已同步 \(store.lastSync)"))
                 .font(.caption).foregroundStyle(pal.sub)
         }
         .padding(.horizontal, 20).padding(.top, 8).padding(.bottom, 10)
@@ -154,7 +172,7 @@ struct ContentView: View {
             HStack(spacing: 6) {
                 Text(dateEyebrow).font(.caption.weight(.semibold)).foregroundStyle(pal.sub)
                 Circle().fill(store.syncing ? Color.orange : Color.green).frame(width: 7, height: 7)
-                Text(store.syncing ? "同步中…" : (store.lastSync.isEmpty ? "实时同步" : "已同步 \(store.lastSync)"))
+                Text(store.syncing ? "同步中…" : (store.lastSync.isEmpty ? "本地数据" : "已同步 \(store.lastSync)"))
                     .font(.caption).foregroundStyle(pal.sub)
                 Spacer()
                 Button {
@@ -174,10 +192,11 @@ struct ContentView: View {
             Text("给 Muse").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.text)
             Text("装点新本事").font(.system(size: 34, weight: .bold)).foregroundStyle(pal.blue)
                 .padding(.top, -6)
-            Text("\(store.skills.count) 个技能，点「获取」复制话术发给你的 Muse 就行。")
+            Text("\(store.skills.count + store.imported.count) 个技能，点「获取」复制话术发给你的 Muse 就行。")
                 .font(.subheadline).foregroundStyle(pal.sub)
             HStack(spacing: 8) {
-                statPill("\(store.skills.count)", "个技能")
+                statPill("\(store.skills.count)", "原创")
+                if store.importedLoaded { statPill("\(store.imported.count)", "导入") }
                 statPill("\(store.manifest?.categories.count ?? 31)", "个分类")
                 if store.paired {
                     statPill("\(store.installedCount)", "已装")
@@ -413,35 +432,52 @@ struct SkillSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
 
+    private var sourceText: String {
+        if skill.isImported, let src = skill.source, !src.isEmpty { return src }
+        return "awesome-muse-skills"
+    }
+
     var body: some View {
         ZStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let img = store.image("rec-\(skill.name)") ?? store.image("cat-\(skill.category)") {
-                        Image(uiImage: img).resizable().scaledToFill()
-                            .frame(height: 150).frame(maxWidth: .infinity)
-                            .clipShape(RoundedRectangle(cornerRadius: 20))
-                    }
-                    HStack(spacing: 14) {
-                        SkillIcon(name: skill.name, size: 74, store: store)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(skill.name).font(.title2.bold()).foregroundStyle(pal.text)
-                            Text(categoryName).font(.subheadline).foregroundStyle(pal.sub)
+            VStack(spacing: 0) {
+                // 顶部：返回 + 分类（照预览样机）
+                HStack {
+                    Button { dismiss() } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "chevron.left").font(.subheadline.bold())
+                            Text("返回").font(.subheadline.weight(.semibold))
                         }
-                        Spacer()
+                        .foregroundStyle(pal.blue).contentShape(Rectangle())
                     }
-                    Text(store.displayDescription(skill))
-                        .font(.body).foregroundStyle(pal.text)
-                    Divider()
-                    SkillDetailContent(skill: skill, store: store, pal: pal)
-                    VStack(spacing: 10) {
+                    .buttonStyle(.plain)
+                    Spacer()
+                    Text(categoryName).font(.subheadline.weight(.semibold))
+                        .foregroundStyle(pal.sub).lineLimit(1)
+                    Spacer()
+                    Color.clear.frame(width: 52, height: 1)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(spacing: 14) {
+                            SkillIcon(name: skill.name, size: 76, store: store)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(skill.name).font(.title2.bold()).foregroundStyle(pal.text)
+                                Text("\(categoryName) · \(sourceText)")
+                                    .font(.subheadline).foregroundStyle(pal.sub).lineLimit(2)
+                                if let lic = skill.license, !lic.isEmpty {
+                                    Text("许可证：\(lic)").font(.caption).foregroundStyle(pal.sub)
+                                }
+                            }
+                            Spacer()
+                        }
                         if installed {
                             Button {
                                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { confirmDelete = true }
                             } label: {
-                                Label("删除这个技能", systemImage: "trash")
-                                    .font(.headline).foregroundStyle(.red)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                Text("已安装 · 删除这个技能").font(.headline).foregroundStyle(.red)
+                                    .frame(maxWidth: .infinity).frame(height: 52)
                                     .background(Color.red.opacity(0.1), in: Capsule())
                                     .contentShape(Capsule())
                             }
@@ -451,31 +487,32 @@ struct SkillSheet: View {
                                 store.copyInstallPhrase(skill)
                                 dismiss()
                             } label: {
-                                Text("复制话术发给 Muse").font(.headline).foregroundStyle(.white)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                Text("获取这个技能").font(.headline).foregroundStyle(.white)
+                                    .frame(maxWidth: .infinity).frame(height: 52)
                                     .background(pal.blue, in: Capsule())
                                     .contentShape(Capsule())
                             }
                             .buttonStyle(PressStyle())
                         }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("简介").font(.headline).foregroundStyle(pal.text)
+                            Text(store.displayDescription(skill))
+                                .font(.body).foregroundStyle(pal.text)
+                        }
+                        Divider()
+                        SkillDetailContent(skill: skill, store: store, pal: pal)
                         if let url = URL(string: skill.githubURL) {
                             Link(destination: url) {
                                 Text("GitHub 原文").font(.headline).foregroundStyle(pal.text)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                    .frame(maxWidth: .infinity).frame(height: 50)
                                     .background(pal.getBg, in: Capsule())
+                                    .contentShape(Capsule())
                             }
                         }
-                        Button {
-                            dismiss()
-                        } label: {
-                            Text("关掉").font(.headline).foregroundStyle(pal.text)
-                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                                .background(pal.getBg, in: Capsule())
-                        }
-                        .buttonStyle(PressStyle())
+                        Color.clear.frame(height: 24)
                     }
+                    .padding(.horizontal, 20).padding(.bottom, 20)
                 }
-                .padding(22)
             }
             if confirmDelete {
                 DeleteConfirmView(title: skill.name, name: "", pal: pal,

@@ -5,6 +5,7 @@ struct RecommendView: View {
     var pal: Palette
     var goAll: () -> Void
     @State private var selected: Skill?
+    @State private var showHowTo = false
 
     var body: some View {
         ScrollView {
@@ -36,6 +37,9 @@ struct RecommendView: View {
                        installed: store.isInstalled(skill),
                        store: store, pal: pal)
         }
+        .sheet(isPresented: $showHowTo) {
+            HowToSheet(store: store, pal: pal)
+        }
     }
 
     private var featured: some View {
@@ -44,16 +48,25 @@ struct RecommendView: View {
             Text("\(store.skills.count) 个技能").font(.system(size: 28, weight: .bold)).foregroundStyle(.white)
             Text("31 个中文分类 · 中文搜索 · 每天自动更新")
                 .font(.subheadline).foregroundStyle(.white.opacity(0.9))
-            Button {
-                goAll()
-            } label: {
-                Text("逛全部 \(store.skills.count) 个技能").font(.subheadline.weight(.bold))
-                    .foregroundStyle(Color(red: 0.1, green: 0.15, blue: 0.6))
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .background(.white, in: Capsule())
-                    .contentShape(Capsule())
+            HStack(spacing: 10) {
+                Button { goAll() } label: {
+                    Text("逛全部 \(store.skills.count) 个技能").font(.subheadline.weight(.bold))
+                        .foregroundStyle(Color(red: 0.1, green: 0.15, blue: 0.6))
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(.white, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle())
+                Button { showHowTo = true } label: {
+                    Text("使用方法").font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(.white.opacity(0.22), in: Capsule())
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.5), lineWidth: 0.5))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle())
             }
-            .buttonStyle(PressStyle())
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,12 +187,15 @@ struct AllView: View {
                         Color.clear.frame(height: 96)
                     }
                     .padding(.horizontal, 16)
-                    .id("\(category)-\(page)-\(query)")
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await store.refresh(announce: true) }
             }
         }
+        .transaction { $0.animation = nil }
+        .animation(nil, value: category)
+        .animation(nil, value: page)
+        .animation(nil, value: query)
         .sheet(item: $selected) { skill in
             SkillSheet(skill: skill,
                        categoryName: store.categoryName(skill.category),
@@ -192,8 +208,8 @@ struct AllView: View {
         let selectedChip = category == slug
         return Button {
             searchFocused = false
-            category = slug
-            page = 0
+            var t = Transaction(); t.animation = nil
+            withTransaction(t) { category = slug; page = 0 }
         } label: {
             HStack(spacing: 5) {
                 Text(title).font(.subheadline.weight(.semibold))
@@ -212,7 +228,7 @@ struct AllView: View {
             .shadow(color: .black.opacity(selectedChip ? 0.12 : 0.04), radius: 5, y: 2)
             .contentShape(Capsule())
         }
-        .buttonStyle(PressStyle())
+        .buttonStyle(.plain)
         .accessibilityLabel("\(title)分类，\(count)个技能")
     }
 
@@ -359,6 +375,35 @@ struct InstalledView: View {
         .padding(14)
         .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
         .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+    }
+}
+
+struct HowToSheet: View {
+    var store: Store
+    var pal: Palette
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { dismiss() } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.subheadline.bold())
+                        Text("返回").font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(pal.blue).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("使用方法").font(.headline).foregroundStyle(pal.text)
+                Spacer()
+                Color.clear.frame(width: 52, height: 1)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            HowToView(store: store, pal: pal)
+        }
+        .background(pal.bg)
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -512,4 +557,334 @@ struct OnboardingView: View {
         .background(pal.bg)
         .onChange(of: store.paired) { _, paired in if paired { dismiss() } }
     }
+}
+
+// MARK: - 导入区（2560 云端拉取，不塞包）
+
+struct ImportedView: View {
+    var store: Store
+    var pal: Palette
+    @State private var query = ""
+    @State private var group = ""
+    @State private var page = 0
+    @State private var selected: Skill?
+    @FocusState private var searchFocused: Bool
+    private let pageSize = 24
+
+    private var groupList: [(String, Int)] {
+        let counts = Dictionary(grouping: store.imported) {
+            store.importedCategoryName($0.category)
+        }.mapValues(\.count)
+        return counts.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }
+    }
+    private var filtered: [Skill] {
+        var list = store.imported
+        if !group.isEmpty {
+            list = list.filter { store.importedCategoryName($0.category) == group }
+        }
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        if !q.isEmpty {
+            list = list.filter {
+                "\($0.name) \($0.description) \(store.importedDescZh[$0.id] ?? "") \(store.importedCategoryName($0.category)) \($0.source ?? "")"
+                    .lowercased().contains(q)
+            }
+        }
+        return list
+    }
+    private var pageCount: Int { max(1, Int(ceil(Double(filtered.count) / Double(pageSize)))) }
+    private var pageItems: [Skill] {
+        let start = min(page, pageCount - 1) * pageSize
+        return Array(filtered.dropFirst(start).prefix(pageSize))
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(pal.sub)
+                TextField("搜索导入技能", text: $query)
+                    .focused($searchFocused).submitLabel(.search)
+                    .onSubmit { searchFocused = false }
+                    .autocorrectionDisabled().foregroundStyle(pal.text)
+                    .onChange(of: query) { page = 0 }
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(pal.sub)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).frame(height: 48)
+            .background(pal.getBg, in: Capsule()).padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    chip(title: "全部", count: store.imported.count, value: "")
+                    ForEach(groupList, id: \.0) { item in
+                        chip(title: item.0, count: item.1, value: item.0)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 2)
+            }
+            HStack {
+                Text(group.isEmpty ? "全部分类" : group)
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(pal.text)
+                Spacer()
+                Text(store.importedLoading ? "拉取中…" :
+                     "共 \(filtered.count) 个，第 \(min(page, pageCount - 1) + 1)/\(pageCount) 页")
+                    .font(.caption).foregroundStyle(pal.sub)
+            }
+            .padding(.horizontal, 16)
+
+            if store.imported.isEmpty {
+                Spacer()
+                VStack(spacing: 10) {
+                    if store.importedLoading { ProgressView() }
+                    Text(store.importedLoading ? "正在拉取导入区…" : "导入区还没拉到，下拉刷新试试")
+                        .foregroundStyle(pal.sub)
+                }
+                Spacer()
+            } else if filtered.isEmpty {
+                Spacer()
+                Text("没找到，换个词试试").foregroundStyle(pal.sub)
+                Spacer()
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        ForEach(pageItems) { skill in
+                            SkillRow(skill: skill,
+                                     categoryName: store.importedCategoryName(skill.category),
+                                     installed: store.isInstalled(skill),
+                                     store: store, pal: pal,
+                                     onGet: { store.copyInstallPhrase(skill) },
+                                     onTap: { selected = skill })
+                        }
+                        pager
+                        Color.clear.frame(height: 96)
+                    }
+                    .padding(.horizontal, 16)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable { await store.refreshImported() }
+            }
+        }
+        .transaction { $0.animation = nil }
+        .animation(nil, value: group)
+        .animation(nil, value: page)
+        .animation(nil, value: query)
+        .task {
+            if !store.importedLoaded { await store.refreshImported() }
+            await store.fetchImportedDescZh(for: pageItems)
+        }
+        .onChange(of: pageItems.map(\.id)) { _, _ in
+            Task { await store.fetchImportedDescZh(for: pageItems) }
+        }
+        .sheet(item: $selected) { skill in
+            SkillSheet(skill: skill,
+                       categoryName: store.importedCategoryName(skill.category),
+                       installed: store.isInstalled(skill),
+                       store: store, pal: pal)
+        }
+    }
+
+    private func chip(title: String, count: Int, value: String) -> some View {
+        let sel = group == value
+        return Button {
+            searchFocused = false
+            var t = Transaction(); t.animation = nil
+            withTransaction(t) { group = value; page = 0 }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text("\(count)").font(.caption2.weight(.bold))
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(sel ? Color.white.opacity(0.25) : pal.getBg, in: Capsule())
+            }
+            .foregroundStyle(sel ? .white : pal.text)
+            .padding(.horizontal, 14).frame(height: 38)
+            .background(sel ? pal.blue : pal.card, in: Capsule())
+            .overlay(Capsule().strokeBorder(
+                sel ? Color.clear : (pal.dark ? .white.opacity(0.14) : .black.opacity(0.06)),
+                lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title)分类，\(count)个技能")
+    }
+
+    private var pager: some View {
+        HStack(spacing: 18) {
+            Button("上一页") { page = max(0, page - 1) }
+                .disabled(page <= 0).opacity(page <= 0 ? 0.35 : 1)
+            Text("\(min(page, pageCount - 1) + 1) / \(pageCount)")
+                .font(.subheadline.bold()).foregroundStyle(pal.text)
+            Button("下一页") { page = min(pageCount - 1, page + 1) }
+                .disabled(page >= pageCount - 1).opacity(page >= pageCount - 1 ? 0.35 : 1)
+        }
+        .font(.subheadline.weight(.semibold)).foregroundStyle(pal.blue)
+        .padding(.horizontal, 22).padding(.vertical, 11)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.45), lineWidth: 0.5))
+    }
+}
+
+// MARK: - 设置（苹果风列表；怎么装与连接也放这里，Tab 不挤）
+
+struct SettingsView: View {
+    var store: Store
+    var pal: Palette
+    @State private var checking = false
+
+    private let repoURL = "https://github.com/Taboio/plugin-market-ios"
+    private let upstreamURL = "https://github.com/aicodedecode/awesome-muse-skills"
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                section("软件") {
+                    row(icon: "info.circle", title: "当前版本",
+                        value: "\(store.currentVersion) (build \(store.currentBuild))")
+                    divider
+                    Button {
+                        checking = true
+                        Task { await store.checkAppVersion(manual: true); checking = false }
+                    } label: {
+                        HStack(spacing: 12) {
+                            iconBadge("arrow.down.circle")
+                            Text(checking ? "检查中…" : "检查更新").foregroundStyle(pal.text)
+                            Spacer()
+                            if let u = store.appUpdate {
+                                Text("有新版 \(u.version)").font(.subheadline)
+                                    .foregroundStyle(.red)
+                            }
+                            Image(systemName: "chevron.right").font(.caption.bold())
+                                .foregroundStyle(pal.sub)
+                        }
+                        .padding(.vertical, 4).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if let u = store.appUpdate {
+                        divider
+                        Text("新版 \(u.version)：\(u.notes)\n下载后保存到「文件」，再用爱思助手签名安装（未签名 IPA 不能直接覆盖安装）。")
+                            .font(.caption).foregroundStyle(pal.sub)
+                        Button(store.downloadingUpdate ? "下载中…" : "立即下载新版 IPA") {
+                            Task { await store.downloadUpdate() }
+                        }
+                        .font(.subheadline.weight(.bold)).foregroundStyle(.white)
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(pal.blue, in: Capsule()).contentShape(Capsule())
+                        .buttonStyle(PressStyle()).disabled(store.downloadingUpdate)
+                    }
+                }
+
+                section("数据") {
+                    row(icon: "square.grid.2x2", title: "原创技能", value: "\(store.skills.count) 个")
+                    divider
+                    row(icon: "tray.and.arrow.down", title: "导入区技能",
+                        value: store.importedLoaded ? "\(store.imported.count) 个" : "打开导入区拉取")
+                    divider
+                    row(icon: "checkmark.circle", title: "已装技能",
+                        value: store.paired ? "\(store.installedCount) 个" : "未配对")
+                    divider
+                    linkRow(icon: "link", title: "数据来源", value: "awesome-muse-skills",
+                            url: upstreamURL)
+                }
+
+                section("仓库") {
+                    linkRow(icon: "chevron.left.forwardslash.chevron.right",
+                            title: "GitHub 仓库", value: "Taboio/plugin-market-ios", url: repoURL)
+                    divider
+                    Button {
+                        store.copyText(repoURL, toast: "仓库地址已复制")
+                    } label: {
+                        HStack(spacing: 12) {
+                            iconBadge("doc.on.doc")
+                            Text("复制仓库地址").foregroundStyle(pal.text)
+                            Spacer()
+                        }
+                        .padding(.vertical, 4).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("怎么装").font(.headline).foregroundStyle(pal.text)
+                step(1, "挑技能", "在「推荐」「全部」或「导入区」里逛，中文搜索也行。")
+                step(2, "点获取", "点技能卡上的「获取」，安装话术自动复制好。")
+                step(3, "发给你的 Muse", "把话术粘贴发给你的 Muse，他先看内容、用中文讲清，你点头他再装。")
+                step(4, "已装自动更新", "装好后「已装」自动同步。不要的技能在已装里点删除。")
+
+                ConnectCard(store: store, pal: pal)
+
+                section("关于") {
+                    row(icon: "puzzlepiece.extension", title: "插件市场",
+                        value: "给 Muse 装点新本事")
+                    divider
+                    Text("市场数据每天自动从 GitHub 上游抓最新；导入区云端拉取不占包体积。谁装就连谁自己的 Muse，不锁账号。")
+                        .font(.caption).foregroundStyle(pal.sub)
+                }
+                Color.clear.frame(height: 96)
+            }
+            .padding(.horizontal, 16)
+        }
+        .refreshable { await store.refresh(announce: true) }
+    }
+
+    private func section<Content: View>(_ title: String,
+                                        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(pal.text)
+            VStack(alignment: .leading, spacing: 10) { content() }
+                .padding(16)
+                .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
+                .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+        }
+    }
+    private var divider: some View { Divider().padding(.leading, 44) }
+    private func iconBadge(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(.white).frame(width: 32, height: 32)
+            .background(pal.blue, in: RoundedRectangle(cornerRadius: 8))
+    }
+    private func row(icon: String, title: String, value: String) -> some View {
+        HStack(spacing: 12) {
+            iconBadge(icon)
+            Text(title).foregroundStyle(pal.text)
+            Spacer()
+            Text(value).font(.subheadline).foregroundStyle(pal.sub).lineLimit(1)
+        }
+        .padding(.vertical, 4)
+    }
+    private func linkRow(icon: String, title: String, value: String, url: String) -> some View {
+        Link(destination: URL(string: url)!) {
+            HStack(spacing: 12) {
+                iconBadge(icon)
+                Text(title).foregroundStyle(pal.text)
+                Spacer()
+                Text(value).font(.subheadline).foregroundStyle(pal.sub).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(pal.sub)
+            }
+            .padding(.vertical, 4).contentShape(Rectangle())
+        }
+    }
+    private func step(_ n: Int, _ title: String, _ body: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(n)").font(.headline.bold()).foregroundStyle(.white)
+                .frame(width: 32, height: 32).background(pal.blue, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline).foregroundStyle(pal.text)
+                Text(body).font(.subheadline).foregroundStyle(pal.sub)
+            }
+            Spacer()
+        }
+        .padding(16)
+        .background(pal.card, in: RoundedRectangle(cornerRadius: 24))
+        .shadow(color: .black.opacity(pal.dark ? 0.3 : 0.05), radius: 8, y: 2)
+    }
+}
+
+/// 下载好的 IPA 分享保存（存到「文件」）
+struct ShareSheet: UIViewControllerRepresentable {
+    var url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }

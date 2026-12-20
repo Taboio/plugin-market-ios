@@ -9,7 +9,15 @@ struct Skill: Codable, Identifiable, Hashable {
     var category: String
     var description: String
     var zh: String
-    enum CodingKeys: String, CodingKey { case name, category, description, zh }
+    var path: String?
+    var githubUrl: String?
+    var source: String?
+    var license: String?
+    var author: String?
+    enum CodingKeys: String, CodingKey {
+        case name, category, description, zh, path, source, license, author
+        case githubUrl = "github_url"
+    }
     init(name: String, category: String, description: String, zh: String) {
         self.name = name; self.category = category; self.description = description; self.zh = zh
     }
@@ -19,10 +27,28 @@ struct Skill: Codable, Identifiable, Hashable {
         category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
         description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         zh = try c.decodeIfPresent(String.self, forKey: .zh) ?? ""
+        path = try c.decodeIfPresent(String.self, forKey: .path)
+        githubUrl = try c.decodeIfPresent(String.self, forKey: .githubUrl)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        license = try c.decodeIfPresent(String.self, forKey: .license)
+        author = try c.decodeIfPresent(String.self, forKey: .author)
     }
-    var id: String { name }
-    var githubURL: String { "https://github.com/aicodedecode/awesome-muse-skills/tree/main/skills/\(name)" }
+    /// 导入区同名技能有 100+ 个，唯一键必须用 path，不能只用 name（否则列表叠字错位）
+    var id: String { path ?? name }
+    var isImported: Bool { (path ?? "").hasPrefix("skills-imported/") }
+    var githubURL: String {
+        githubUrl ?? "https://github.com/aicodedecode/awesome-muse-skills/tree/main/skills/\(name)"
+    }
     var displayDesc: String { description }
+}
+
+struct AppVersionInfo: Codable, Equatable {
+    var ok: Bool
+    var version: String
+    var notes: String
+    var size: Int?
+    var downloadUrl: String
+    var updatedAt: String?
 }
 
 struct InstalledSkill: Codable, Identifiable, Hashable {
@@ -71,6 +97,15 @@ struct Manifest: Codable {
 @MainActor
 final class Store {
     var skills: [Skill] = []
+    var imported: [Skill] = []
+    var importedLoading = false
+    var importedLoaded = false
+    /// 导入区简介中文缓存（id=path），服务端批量翻译后落盘
+    var importedDescZh: [String: String] = [:]
+    var appUpdate: AppVersionInfo?
+    var showUpdateAlert = false
+    var downloadingUpdate = false
+    var downloadedIPA: URL?
     var manifest: Manifest?
     var syncing = false
     var lastSync: String = ""
@@ -84,6 +119,7 @@ final class Store {
     @ObservationIgnored private var fetchedDetailsZh: [String: String] = [:]
 
     /// 市场数据走公共上游仓库，不依赖任何个人仓库，谁装都一样
+    static let importedURL = URL(string: "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills-imported.json")!
     static let skillsURL = URL(string: "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills.json")!
     /// 配对 API 是公共服务：每人一个配对码，只连自己的 Muse，不带任何人账号数据
     static let apiBase = "https://plugin-market-api.xiaomu-link.workers.dev"
@@ -125,8 +161,28 @@ final class Store {
         if prefersChinese {
             if !skill.zh.isEmpty { return skill.zh }
             if let t = translatedText["desc:\(skill.name)"], !t.isEmpty { return t }
+            if let t = importedDescZh[skill.id], !t.isEmpty { return t }
+            if skill.description.isEmpty { return "暂无简介，点开看完整功能。" }
         }
         return skill.description
+    }
+    /// 导入区分类管理：上游 30 个碎分类归并成 16 组，中文名固定，计数按组算
+    static let importedCategoryGroups: [String: String] = [
+        "ai-agents": "AI 智能体", "design": "设计", "data": "数据",
+        "business": "商业", "writing": "写作", "web-dev": "网页开发",
+        "media": "媒体", "productivity": "效率", "security": "安全",
+        "mobile": "移动开发", "marketing": "营销", "devops": "运维部署",
+        "testing": "测试", "unit-testing": "测试", "e2e-testing": "测试",
+        "mobile-testing": "测试", "cloud-testing": "测试", "test-automation": "测试",
+        "dev-tools": "开发工具", "frontend": "开发工具", "backend": "开发工具",
+        "development": "开发工具", "framework": "开发工具", "tech": "开发工具",
+        "engineering / code quality": "开发工具",
+        "general": "其他", "workflow-bundle": "其他",
+        "granular-workflow-bundle": "其他",
+    ]
+    func importedCategoryName(_ slug: String) -> String {
+        if prefersChinese { return Self.importedCategoryGroups[slug] ?? "其他" }
+        return slug
     }
     func categoryName(_ slug: String) -> String {
         if prefersChinese {
@@ -179,6 +235,14 @@ final class Store {
         if let data = try? Data(contentsOf: cacheURL("details")),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             for (k, v) in decoded where details[k] == nil { details[k] = v }
+        }
+        if let data = try? Data(contentsOf: cacheURL("imported")),
+           let decoded = try? JSONDecoder().decode([Skill].self, from: data), !decoded.isEmpty {
+            imported = decoded; importedLoaded = true
+        }
+        if let data = try? Data(contentsOf: cacheURL("imported-desc-zh")),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            importedDescZh = decoded
         }
         if let data = try? Data(contentsOf: cacheURL("skills")),
            let decoded = try? JSONDecoder().decode([Skill].self, from: data), !decoded.isEmpty {
@@ -256,18 +320,25 @@ final class Store {
         case .added(let n) where n > 0: showToast("已同步：新装了 \(n) 个技能")
         case .added, .ok: showToast("已是最新")
         case .badCode: showToast("配对码不对，检查一下再填")
-        case .failed: showToast(mOK ? "市场已更新，账号同步失败" : "同步失败，先看本地数据")
-        case .unpaired: showToast(mOK ? "市场已更新" : "同步失败，先看本地数据")
+        // 同步失败静默用本地数据，不弹 Toast 挡内容；顶部状态如实显示上次同步时间
+        case .failed, .unpaired: break
         }
     }
 
     private enum AccountResult: Equatable { case unpaired, ok, added(Int), badCode, failed }
 
     private func refreshMarket() async -> Bool {
+        for attempt in 0..<2 {
+            if await refreshMarketOnce() { return true }
+            if attempt == 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        }
+        return false
+    }
+    private func refreshMarketOnce() async -> Bool {
         do {
             var req = URLRequest(url: Self.skillsURL)
             req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.timeoutInterval = 12
+            req.timeoutInterval = 30
             let (data, resp) = try await URLSession.shared.data(for: req)
             guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return false }
             let newSkills = try JSONDecoder().decode([Skill].self, from: data)
@@ -299,7 +370,7 @@ final class Store {
             guard let url = URL(string: "\(Self.apiBase)/api/sync?code=\(encoded)") else { return .failed }
             var req = URLRequest(url: url)
             req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.timeoutInterval = 12
+            req.timeoutInterval = 25
             let (data, resp) = try await URLSession.shared.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             if status == 400 || status == 404 { return .badCode }
@@ -357,12 +428,14 @@ final class Store {
     /// 技能完整内容：优先离线包（901 全文），新抓的技能实时从 GitHub 拉全文并缓存，
     /// 每天同步进来的新技能打开详情也是完整内容，不用等重新打包。
     func detailText(for skill: Skill) async -> String {
-        if let full = details[skill.name], full.count > 200 { return full }
+        if let full = details[skill.id], full.count > 200 { return full }
         // 先走配对 API 的全文缓存接口，失败再直连 GitHub 原文
         let encoded = skill.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? skill.name
+        let pathQ = skill.path.map { "&path=" + ($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0) } ?? ""
+        let rawPath = skill.path ?? "skills/\(skill.name)"
         let candidates = [
-            "\(Self.apiBase)/api/skill?name=\(encoded)",
-            "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/skills/\(skill.name)/SKILL.md",
+            "\(Self.apiBase)/api/skill?name=\(encoded)\(pathQ)",
+            "https://raw.githubusercontent.com/aicodedecode/awesome-muse-skills/main/\(rawPath)/SKILL.md",
         ]
         for urlString in candidates {
             guard let url = URL(string: urlString) else { continue }
@@ -378,7 +451,7 @@ final class Store {
                     text = inner
                 }
                 if text.count > 200 {
-                details[skill.name] = text
+                details[skill.id] = text
                 let cache = details.filter { $0.value.count > 200 }
                 if let encoded = try? JSONEncoder().encode(cache) {
                     try? encoded.write(to: cacheURL("details"))
@@ -387,15 +460,16 @@ final class Store {
                 }
             }
         }
-        return details[skill.name] ?? skill.description
+        return details[skill.id] ?? skill.description
     }
 
     /// 新技能中文全文：向 API 要预翻译（lang=zh），成功缓存 detailsZh 并落盘；
     /// 失败/无中文静默返回 nil，详情显示原文。绝不调系统翻译、不弹窗。
     func fetchDetailZh(for skill: Skill) async -> String? {
-        if let zh = detailsZh[skill.name], !zh.isEmpty { return zh }
+        if let zh = detailsZh[skill.id], !zh.isEmpty { return zh }
         let encoded = skill.name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? skill.name
-        guard let url = URL(string: "\(Self.apiBase)/api/skill?name=\(encoded)&lang=zh") else { return nil }
+        let pathQ = skill.path.map { "&path=" + ($0.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? $0) } ?? ""
+        guard let url = URL(string: "\(Self.apiBase)/api/skill?name=\(encoded)&lang=zh\(pathQ)") else { return nil }
         var req = URLRequest(url: url)
         req.setValue("PluginMarket-iOS", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 15
@@ -406,12 +480,122 @@ final class Store {
         if let ok = obj["ok"] as? Bool, !ok { return nil }
         // 确认真是中文全文才缓存，避免把英文回退当译文存下
         guard text.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) else { return nil }
-        detailsZh[skill.name] = text
-        fetchedDetailsZh[skill.name] = text
+        detailsZh[skill.id] = text
+        fetchedDetailsZh[skill.id] = text
         if let cacheData = try? JSONEncoder().encode(fetchedDetailsZh) {
             try? cacheData.write(to: cacheURL("details-zh"))
         }
         return text
+    }
+
+
+    /// 导入区索引云端拉取+缓存，不塞包；打开导入区/刷新时拉最新
+    func refreshImported() async {
+        if importedLoading { return }
+        importedLoading = true
+        defer { importedLoading = false }
+        var req = URLRequest(url: Self.importedURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 20
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode([Skill].self, from: data),
+              !decoded.isEmpty else { return }
+        if decoded != imported { imported = decoded }
+        importedLoaded = true
+        try? data.write(to: cacheURL("imported"))
+    }
+
+    /// 当前页导入技能简介批量译中文（服务端缓存），拿到后列表自动变中文
+    func fetchImportedDescZh(for items: [Skill]) async {
+        guard prefersChinese else { return }
+        let missing = items.filter { importedDescZh[$0.id] == nil && !$0.description.isEmpty }
+        guard !missing.isEmpty else { return }
+        guard let url = URL(string: "\(Self.apiBase)/api/translate") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 30
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["texts": missing.map(\.description)])
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let texts = obj["texts"] as? [String], texts.count == missing.count else { return }
+        var changed = false
+        for (skill, zh) in zip(missing, texts) where !zh.isEmpty {
+            importedDescZh[skill.id] = zh; changed = true
+        }
+        if changed, let encoded = try? JSONEncoder().encode(importedDescZh) {
+            try? encoded.write(to: cacheURL("imported-desc-zh"))
+        }
+    }
+
+    var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
+    }
+    var currentBuild: String {
+        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "6"
+    }
+    static func versionNewer(_ remote: String, than local: String) -> Bool {
+        let r = remote.split(separator: ".").map { Int($0) ?? 0 }
+        let l = local.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<max(r.count, l.count) {
+            let a = i < r.count ? r[i] : 0
+            let b = i < l.count ? l[i] : 0
+            if a != b { return a > b }
+        }
+        return false
+    }
+
+    /// 后台检查更新：打开 App/回前台/设置页手动点都走这里
+    func checkAppVersion(manual: Bool = false) async {
+        guard let url = URL(string: "\(Self.apiBase)/api/app-version") else { return }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 12
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let info = try? JSONDecoder().decode(AppVersionInfo.self, from: data), info.ok else {
+            if manual { showToast("检查更新失败，稍后再试") }
+            return
+        }
+        if Self.versionNewer(info.version, than: currentVersion) {
+            appUpdate = info
+            let dismissed = UserDefaults.standard.string(forKey: "dismissedUpdate") ?? ""
+            if manual || dismissed != info.version { showUpdateAlert = true }
+        } else {
+            appUpdate = nil
+            if manual { showToast("已是最新版本 \(currentVersion)") }
+        }
+    }
+    func dismissUpdate() {
+        if let v = appUpdate?.version {
+            UserDefaults.standard.set(v, forKey: "dismissedUpdate")
+        }
+        showUpdateAlert = false
+    }
+    /// 下载新版 IPA 到本机，再分享保存到「文件」；未签名 IPA 不能直接覆盖安装
+    func downloadUpdate() async {
+        guard let info = appUpdate, let url = URL(string: info.downloadUrl) else { return }
+        downloadingUpdate = true
+        defer { downloadingUpdate = false }
+        do {
+            let (tmp, resp) = try await URLSession.shared.download(from: url)
+            guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                showToast("下载失败，稍后再试"); return
+            }
+            let dest = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PluginMarket-\(info.version)-unsigned.ipa")
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: tmp, to: dest)
+            downloadedIPA = dest
+            showToast("已下载，保存后用爱思助手签名安装")
+        } catch { showToast("下载失败，稍后再试") }
+    }
+    func copyText(_ text: String, toast: String) {
+        UIPasteboard.general.string = text
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showToast(toast)
     }
 
     func copyPairPhrase() {

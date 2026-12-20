@@ -21,18 +21,14 @@ struct SkillDetailContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text(hasZh && showZh ? "完整功能（中文）" : "完整功能")
-                    .font(.headline).foregroundStyle(pal.text)
-                Spacer()
-                if hasZh {
-                    Button(showZh ? "看原文" : "看中文") { showZh.toggle() }
-                        .font(.caption.weight(.bold)).foregroundStyle(pal.blue)
-                        .padding(.horizontal, 12).frame(height: 30)
-                        .background(pal.getBg, in: Capsule())
-                        .contentShape(Capsule())
-                        .buttonStyle(PressStyle())
+            if hasZh {
+                Picker("", selection: $showZh) {
+                    Text("中文全文").tag(true)
+                    Text("看原文").tag(false)
                 }
+                .pickerStyle(.segmented)
+            } else {
+                Text("完整功能").font(.headline).foregroundStyle(pal.text)
             }
             if loading {
                 HStack(spacing: 8) {
@@ -53,7 +49,7 @@ struct SkillDetailContent: View {
         }
         .task {
             // 包内/缓存预翻译先备好，中文系统直接显示中文全文
-            if store.prefersChinese, let zh = store.detailsZh[skill.name], !zh.isEmpty {
+            if store.prefersChinese, let zh = store.detailsZh[skill.id], !zh.isEmpty {
                 zhBlocks = DetailBlock.parse(zh)
             }
             let full = await store.detailText(for: skill)
