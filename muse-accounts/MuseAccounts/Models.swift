@@ -75,6 +75,7 @@ struct Msg: Identifiable, Equatable {
     var mediaPaths: [String] = []
     var time: Date = Date()
     var done: Bool = true
+    var seq: Int = 0 // 同时间戳时的稳定排序键（服务端返回顺序）
 }
 
 struct SessionInfo: Identifiable, Equatable {

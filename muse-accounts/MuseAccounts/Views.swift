@@ -71,6 +71,16 @@ struct GlassCard<Content: View>: View {
     }
 }
 
+enum DecodedImageCache {
+    static let cache = NSCache<NSString, UIImage>()
+    static func image(data: Data, key: String) -> UIImage? {
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        guard let ui = UIImage(data: data) else { return nil }
+        cache.setObject(ui, forKey: key as NSString)
+        return ui
+    }
+}
+
 struct Orb: View {
     var seed: Int = 0
     var size: CGFloat = 50
@@ -78,7 +88,7 @@ struct Orb: View {
     var imageData: Optional<Data> = nil
     var body: some View {
         ZStack {
-            if let d = imageData, let ui = UIImage(data: d) {
+            if let d = imageData, let ui = DecodedImageCache.image(data: d, key: "orb-\(seed)-\(d.count)") {
                 Image(uiImage: ui).resizable().scaledToFill()
             } else {
                 Artwork.image("orb-\(abs(seed) % 6 + 1)").resizable().scaledToFill()
@@ -338,7 +348,7 @@ struct MessagesPage: View {
                         .foregroundColor(Theme.muted).lineLimit(1)
                 }
                 Spacer()
-                Text("AWS")
+                Text("中转")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
             }
             .padding(15).contentShape(Rectangle())
@@ -394,7 +404,7 @@ struct MessagesPage: View {
         }.padding(.top, 16)
     }
     private func lastText(_ a: RelayAccount) -> String {
-        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步" : "正在连接中转…")
+        RelayStore.normalizeText(store.chatMessages[a.id]?.last?.text ?? "").isEmpty ? (a.online ? "名称头像已同步" : "正在连接中转…") : RelayStore.normalizeText(store.chatMessages[a.id]?.last?.text ?? "")
     }
 }
 
@@ -466,6 +476,7 @@ struct MediaImage: View {
     var path: String
     @State private var full = false
     @State private var player: AVPlayer?
+    @State private var decoded: UIImage?
     private var isVideo: Bool {
         let l = path.lowercased()
         return l.contains(".mp4") || l.contains(".mov") || l.contains(".m4v")
@@ -494,7 +505,7 @@ struct MediaImage: View {
                 } else {
                     placeholder("视频加载中…")
                 }
-            } else if let d = store.mediaCache[accountKey + "|" + path], let ui = UIImage(data: d) {
+            } else if let ui = decoded {
                 let ratio = max(ui.size.width, 1) / max(ui.size.height, 1)
                 let w = min(260, 320 * ratio)
                 let h = w / ratio
@@ -519,6 +530,9 @@ struct MediaImage: View {
                 }
             } else {
                 await store.loadMedia(accountKey: accountKey, path: path)
+                if let d = store.mediaCache[accountKey + "|" + path] {
+                    decoded = DecodedImageCache.image(data: d, key: accountKey + "|" + path)
+                }
             }
         }
         .onDisappear { player?.pause() }
@@ -631,7 +645,10 @@ struct ChatPage: View {
     var title: String = ""
     @State private var text = ""
     @State private var atBottom = true
+    @State private var visibleCount = 60
     private var listKey: String { sessionId == nil ? account.id : account.id + "|" + sessionId! }
+    private var allMessages: [Msg] { store.chatMessages[listKey] ?? [] }
+    private var shownMessages: [Msg] { Array(allMessages.suffix(visibleCount)) }
     var body: some View {
         ZStack {
             BgView(name: "bg-chat")
@@ -646,7 +663,7 @@ struct ChatPage: View {
                     Orb(seed: seed, size: 42, busy: store.replying.contains(account.id),
                         imageData: store.avatarCache[account.id])
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title.isEmpty ? account.displayName : title).font(.system(size: 17, weight: .bold))
+                        Text(title.isEmpty ? account.displayName : RelayStore.chineseName(title, fallback: account.displayName)).font(.system(size: 17, weight: .bold))
                             .foregroundColor(Theme.ink)
                         Text(store.replying.contains(account.id) ? "正在回复…"
                              : (account.online ? "在线 · 中转常驻"  : "连接中…"))
@@ -657,8 +674,21 @@ struct ChatPage: View {
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(store.chatMessages[listKey] ?? []) { m in
+                        LazyVStack(spacing: 0) {
+                            if allMessages.count > visibleCount || (store.chatHasMore[listKey] ?? false) {
+                                Button("查看更早消息") {
+                                    if allMessages.count > visibleCount {
+                                        visibleCount += 60
+                                    } else {
+                                        visibleCount += 60
+                                        Task { await store.loadOlderChat(account, sessionId: sessionId) }
+                                    }
+                                }
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(Theme.cyan)
+                                .padding(.vertical, 10)
+                            }
+                            ForEach(shownMessages) { m in
                                 Bubble(msg: m, account: account).id(m.id)
                             }
                             ForEach(store.approvals.filter { $0.accountKey == account.id }) { c in
@@ -707,6 +737,8 @@ struct GroupPage: View {
     @State private var text = ""
     @State private var atBottom = true
     @State private var mention: RelayAccount?
+    @State private var visibleCount = 60
+    private var shownMessages: [Msg] { Array(store.groupMessages.suffix(visibleCount)) }
     var body: some View {
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -737,11 +769,24 @@ struct GroupPage: View {
             .background(Theme.bg)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         if store.groupMessages.isEmpty {
                             emptyRow(store.accounts.isEmpty ? "先去「账号」页添加账号"  : "发一句话，群里全部号同时回复")
                         }
-                        ForEach(store.groupMessages) { m in
+                        if !store.groupMessages.isEmpty && (store.groupMessages.count > visibleCount || store.groupHasMore) {
+                            Button("查看更早消息") {
+                                if store.groupMessages.count > visibleCount {
+                                    visibleCount += 60
+                                } else {
+                                    visibleCount += 60
+                                    Task { await store.loadOlderGroupMessages() }
+                                }
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Theme.cyan)
+                            .padding(.vertical, 10)
+                        }
+                        ForEach(shownMessages) { m in
                             Bubble(msg: m, account: store.accounts.first { $0.id == m.accountKey })
                                 .id(m.id)
                         }
@@ -770,7 +815,7 @@ struct GroupPage: View {
             }
             .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
         }
-        .task { await store.loadGroupMessages() }
+        .task { await store.loadGroupMessages(forceHistorySync: true) }
     }
 }
 
@@ -821,7 +866,7 @@ struct AccountsPage: View {
                 sectionTitle("连接方式")
                 GlassCard {
                     VStack(spacing: 0) {
-                        infoRow("中转服务器", "全部账号走 AWS 中转，断线自动重连", "AWS")
+                        infoRow("中转服务器", "全部账号走中转，断线自动重连", "已连接")
                         Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                         infoRow("登录方式", "邮箱验证码登录，不存密码", "验证码")
                     }
@@ -872,7 +917,7 @@ struct AddAccountView: View {
                             dismiss()
                         }
                     } label: {
-                        Text("选择 \(c.str("name").isEmpty ? c.str("account_id", "id")  : c.str("name"))")
+                        Text("选择 \(RelayStore.chineseName(c.str("name"), fallback: "这个账号"))")
                             .foregroundColor(Theme.ink).frame(maxWidth: .infinity).padding(.vertical, 13)
                             .background(Theme.chip)
                             .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
@@ -1050,9 +1095,9 @@ struct SpaceDetailView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("所属账号：\(accountName)").foregroundColor(Theme.ink)
-                        Text("状态：\(space.status == "completed" || space.status.isEmpty ? "已建好" : space.status)")
+                        Text("状态：\(space.status == "running" || space.status == "building" ? "正在建" : space.status == "failed" ? "没建成" : "已建好")")
                             .foregroundColor(Theme.muted)
-                        Text("中转：AWS")
+                        Text("中转：已连接")
                             .font(.system(size: 13)).foregroundColor(Theme.faint)
                     }.font(.system(size: 15)).padding(16)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1265,7 +1310,7 @@ struct MePage: View {
                         }.padding(15)
                     }
                 }
-                Text("叠号Muse 2.2.3 · AWS 中转")
+                Text("叠号Muse 2.2.4")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
                     .frame(maxWidth: .infinity).padding(.top, 18)
             }
