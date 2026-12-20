@@ -345,3 +345,13 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # Generate loose Artwork PNGs BEFORE xcodegen runs (workflow runs this
+    # script first), so the folder reference actually includes them.
+    import subprocess, sys, runpy
+    try:
+        import numpy  # noqa
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet",
+                               "--break-system-packages", "numpy"])
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "make_assets.py"),
+                   run_name="__main__")
