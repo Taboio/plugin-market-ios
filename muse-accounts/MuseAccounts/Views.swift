@@ -287,11 +287,9 @@ struct MessagesTab: View {
             }
             .background(AmbientBackground())
             .navigationTitle("消息")
-            .task {
-                for rt in store.runtimes where !rt.connected {
-                    await rt.connect()
-                }
-                store.save()
+            .onAppear {
+                // 只触发保活连接，不等它：切页不会取消连接
+                for rt in store.runtimes { rt.ensureConnected() }
             }
         }
     }
@@ -492,7 +490,12 @@ struct ChatView: View {
 
     private func prepare() async {
         loading = true
-        if !runtime.connected { await runtime.connect(); store.save() }
+        runtime.ensureConnected()
+        // 最多等 20 秒连上再拉历史；等不到也先显示空状态+状态条，连接在后台继续
+        for _ in 0..<40 where !runtime.connected {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        store.save()
         // 进会话时主会话 id 可能还没拉到：连接后补齐，避免历史 key 对不上空白
         if activeSessionId.isEmpty,
            let primary = runtime.sessions.first(where: { $0.isPrimary }) {
@@ -606,7 +609,7 @@ struct GroupTab: View {
                 rt.account.groupSessionId = UUID().uuidString.lowercased()
                 store.save()
             }
-            if !rt.connected { await rt.connect() }
+            rt.ensureConnected()
             try? await rt.subscribe(sessionId: rt.account.groupSessionId)
         }
         store.save()
@@ -653,7 +656,7 @@ struct AccountsTab: View {
                             Button(rt.connected ? "断开" : "连接") {
                                 Task {
                                     if rt.connected { rt.disconnect() }
-                                    else { await rt.connect(); store.save() }
+                                    else { rt.ensureConnected() }
                                 }
                             }
                             .buttonStyle(.bordered)

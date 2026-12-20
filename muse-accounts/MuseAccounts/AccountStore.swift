@@ -17,6 +17,10 @@ final class AccountRuntime: ObservableObject, Identifiable {
     private var buffers: [String: Data] = [:]
     private var seenLines = Set<String>()
     private var pingTimer: Timer?
+    private var connectTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
+    private var manualOff = false
+    private var reconnectAttempt = 0
     let log: LogFn
 
     init(account: Account, log: @escaping LogFn) {
@@ -31,9 +35,34 @@ final class AccountRuntime: ObservableObject, Identifiable {
             .appendingPathComponent(name)
     }
 
+    // 保活：连接跑在独立任务里，切页/返回取消页面任务不会断连接；
+    // 断线自动重连（退避），令牌约 25 分钟过期，20 分钟主动续连换新令牌。
+    func ensureConnected() {
+        manualOff = false
+        guard !connected, connectTask == nil else { return }
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            while !self.manualOff, !self.connected {
+                await self.connectOnce()
+                if self.connected || self.manualOff { break }
+                self.reconnectAttempt += 1
+                let delay = min(30.0, pow(2.0, Double(min(self.reconnectAttempt, 5))))
+                self.status = "连接失败，\(Int(delay)) 秒后自动重连…"
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            }
+            self.connectTask = nil
+        }
+    }
+
+    // 兼容旧调用：确保连接并等它完成；调用方页面被取消也不会取消连接本身
     func connect() async {
+        ensureConnected()
+        await connectTask?.value
+    }
+
+    private func connectOnce() async {
         if connected { return }
-        status = "连接中…"
+        status = reconnectAttempt == 0 ? "连接中…" : "重连中…"
         let http = HatchHTTP(cookies: account.cookies, proxy: account.proxy, log: log)
         self.http = http
         do {
@@ -43,14 +72,18 @@ final class AccountRuntime: ObservableObject, Identifiable {
             let conn = HatchConnection(proxy: account.proxy, log: log)
             conn.onDisconnect = { [weak self] in
                 Task { @MainActor in
-                    self?.connected = false
-                    self?.status = "已断开，点重连"
-                    self?.replying = false
+                    guard let self, !self.manualOff else { return }
+                    self.connected = false
+                    self.replying = false
+                    self.status = "已断开，自动重连中…"
+                    self.log("断线，自动重连")
+                    self.ensureConnected()
                 }
             }
             do {
                 try await conn.connect(vmId: vmId, authToken: token, notary: notary)
             } catch {
+                if Self.isCancelled(error) { throw error }
                 log("首次连接失败，唤醒 VM 后重试：\(error.localizedDescription)")
                 await http.wake(vmId: vmId)
                 try await Task.sleep(nanoseconds: 6_000_000_000)
@@ -60,21 +93,73 @@ final class AccountRuntime: ObservableObject, Identifiable {
             }
             self.conn = conn
             connected = true
+            reconnectAttempt = 0
             status = "已连接"
             try await subscribe(sessionId: nil)
             await loadIdentity()
             await loadSessions()
-            pingTimer?.invalidate()
-            pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
-                Task { await self?.conn?.ping() }
-            }
+            startKeepalive()
         } catch {
-            status = error.localizedDescription
-            log("连接失败：\(error.localizedDescription)")
+            if Self.isCancelled(error) {
+                // 页面切走等取消不算连接失败，不显示「已取消」，保活循环会重试
+                status = "连接中…"
+                log("连接被取消（切页），自动重试")
+            } else {
+                status = error.localizedDescription
+                log("连接失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func isCancelled(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        return false
+    }
+
+    private func startKeepalive() {
+        pingTimer?.invalidate()
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.pingOrReconnect() }
+        }
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            // 令牌约 25 分钟过期：20 分钟主动断开重连，connectInfo 会拿新令牌
+            try? await Task.sleep(nanoseconds: 20 * 60 * 1_000_000_000)
+            guard let self, !self.manualOff, self.connected else { return }
+            self.log("令牌到期前主动续连")
+            self.status = "续令牌重连中…"
+            self.connected = false
+            self.conn?.disconnect()
+            self.ensureConnected()
+        }
+    }
+
+    private func pingOrReconnect() async {
+        guard connected, let conn else { return }
+        let ok = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { (try? await conn.call(verb: "POST", path: "/api/ping", body: [:])) != nil }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if !ok, connected, !manualOff {
+            log("心跳无响应，自动重连")
+            status = "连接假死，自动重连中…"
+            connected = false
+            conn.disconnect()
+            ensureConnected()
         }
     }
 
     func disconnect() {
+        manualOff = true
+        connectTask?.cancel(); connectTask = nil
+        refreshTask?.cancel(); refreshTask = nil
         pingTimer?.invalidate()
         conn?.disconnect(); conn = nil
         connected = false; replying = false; status = "未连接"
@@ -500,7 +585,7 @@ final class Store: ObservableObject {
         runtimes.append(rt)
         if groupIds.count < 2 { groupIds.append(rt.id) }
         save()
-        Task { await rt.connect(); save() }
+        rt.ensureConnected()
     }
     func remove(_ rt: AccountRuntime) {
         rt.disconnect()
