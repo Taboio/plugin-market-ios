@@ -58,20 +58,18 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      - name: Package simulator .app
+      - name: Verify simulator .app
         run: |
           set -euo pipefail
           APP_PATH="muse-accounts/build/DerivedData/Build/Products/Debug-iphonesimulator/MuseAccounts.app"
           test -d "$APP_PATH"
           plutil -p "$APP_PATH/Info.plist" | grep -E "CFBundleIdentifier|CFBundleExecutable" || true
           lipo -info "$APP_PATH/MuseAccounts" || true
-          mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/MuseAccounts-simulator.zip"
-          ls -lh dist/
+          ls -lh "$APP_PATH"
 
       - name: Upload simulator .app
         uses: actions/upload-artifact@v4
         with:
           name: MuseAccounts-simulator
-          path: dist/MuseAccounts-simulator.zip
+          path: muse-accounts/build/DerivedData/Build/Products/Debug-iphonesimulator/*.app
           if-no-files-found: error
