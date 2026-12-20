@@ -31,7 +31,12 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate app icon
-        run: swift muse-accounts/scripts/make-icon.swift
+        run: |
+          if [ -f muse-accounts/scripts/make-icon.swift ]; then
+            swift muse-accounts/scripts/make-icon.swift
+          else
+            echo "make-icon.swift not in repo, skipping icon generation"
+          fi
 
       - name: Generate project
         run: xcodegen generate --spec muse-accounts/project.yml
