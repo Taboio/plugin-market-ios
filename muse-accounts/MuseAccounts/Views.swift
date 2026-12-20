@@ -216,6 +216,9 @@ struct BubbleView: View {
                         .onTapGesture { showFull = false }
                     }
             }
+            if cachedImage == nil, let data = msg.imageData {
+                FileChip(name: "图片.png", data: data, mine: msg.role == "user")
+            }
             if let data = msg.fileData, !msg.fileName.isEmpty {
                 FileChip(name: msg.fileName, data: data, mine: msg.role == "user")
             }
@@ -638,7 +641,11 @@ struct GroupTab: View {
     @EnvironmentObject var store: Store
     @State private var text = ""
     @State private var showCreate = false
-    @State private var targetId: String?   // 单独选一个回复：nil=全群都回
+    // 单独选一个回复：nil=全群都回。存 Store，切 Tab/视图重建不丢选择
+    private var targetId: String? {
+        get { store.groupTargetId }
+        nonmutating set { store.groupTargetId = newValue }
+    }
     private var members: [AccountRuntime] {
         store.runtimes.filter { store.groupIds.contains($0.id) }
     }
@@ -649,14 +656,17 @@ struct GroupTab: View {
         }
         // 群聊每个账号各存一份用户消息，合并时只留一份：
         // 同文且时间相差 10 秒内视为同一条（旧逻辑按整秒，跨秒就重叠多份）
-        var keptUsers: [(text: String, time: Date)] = []
+        var kept: [(key: String, time: Date)] = []
         return all.sorted { $0.time < $1.time }.filter { m in
-            if m.role == "user", m.imageData == nil, m.fileData == nil {
-                if keptUsers.contains(where: {
-                    $0.text == m.text && abs($0.time.timeIntervalSince(m.time)) < 10
-                }) { return false }
-                keptUsers.append((m.text, m.time))
-            }
+            guard m.imageData == nil, m.fileData == nil, !m.text.isEmpty else { return true }
+            // 用户同文、助手同账号同文，10 秒内只留一份（历史+流式双份重叠）
+            let norm = AccountRuntime.norm(m.text)
+                .replacingOccurrences(of: "^@\\S+\\s+", with: "", options: .regularExpression)
+            let key = m.role + "|" + (m.role == "assistant" ? m.accountId : "") + "|" + norm
+            if kept.contains(where: {
+                $0.key == key && abs($0.time.timeIntervalSince(m.time)) < 10
+            }) { return false }
+            kept.append((key, m.time))
             return true
         }
     }
@@ -721,11 +731,6 @@ struct GroupTab: View {
                             .padding(16)
                         }
                         .onChange(of: merged.count) { _, _ in
-                            if let last = merged.last {
-                                proxy.scrollTo(last.id, anchor: .bottom)
-                            }
-                        }
-                        .onChange(of: merged.last?.text.count ?? 0) { _, _ in
                             if let last = merged.last {
                                 proxy.scrollTo(last.id, anchor: .bottom)
                             }
@@ -866,19 +871,24 @@ struct GroupTab: View {
         store.save()
     }
     private func sendToAll(_ raw: String, _ img: Data?, _ fn: String?, _ fd: Data?) {
-        var t = raw
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         var targets = members
-        // 输入框开头写 @名字 也能单选，只让那个回复
-        if t.hasPrefix("@") {
-            for rt in members where t.hasPrefix("@\(rt.account.name)") {
-                targets = [rt]
-                t = String(t.dropFirst(rt.account.name.count + 1))
-                    .trimmingCharacters(in: .whitespaces)
-                break
-            }
+        // @路由（叠号式点名）：@名字只让那个回，@全体/全部回复全群回；
+        // 没写对名字时退回已选的单选，不擅自变全群
+        if t.hasPrefix("@全体") || t.hasPrefix("@全部") {
+            targets = members
+            t = String(t.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+        } else if t.hasPrefix("@"),
+                  let rt = members.filter({ t.hasPrefix("@\($0.account.name)") })
+                      .max(by: { $0.account.name.count < $1.account.name.count }) {
+            targets = [rt]
+            targetId = rt.id
+            t = String(t.dropFirst(rt.account.name.count + 1))
+                .trimmingCharacters(in: .whitespaces)
         } else if let targetId, let one = members.first(where: { $0.id == targetId }) {
             targets = [one]
         }
+        if t.isEmpty { t = raw }
         let display = targets.count == 1 && members.count > 1
             ? "@\(targets[0].account.name) \(t)" : t
         for rt in targets {

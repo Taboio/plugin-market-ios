@@ -12,12 +12,12 @@ final class CipherState {
         var b = Data(count: 4)
         var n = nonce.bigEndian
         withUnsafeBytes(of: &n) { b.append(contentsOf: $0) }
-        nonce += 1
         return try! AES.GCM.Nonce(data: b)
     }
     func encrypt(ad: Data, plaintext: Data) -> Data {
         guard let key else { return plaintext }
         let sealed = try! AES.GCM.seal(plaintext, using: key, nonce: nonceData(), authenticating: ad)
+        nonce += 1
         return sealed.ciphertext + sealed.tag
     }
     func decrypt(ad: Data, ciphertext: Data) -> Data? {
@@ -25,8 +25,10 @@ final class CipherState {
         guard ciphertext.count >= 16 else { return nil }
         let body = ciphertext.dropLast(16)
         let tag = ciphertext.suffix(16)
+        // 失败不推进 nonce：一帧杂帧/半帧不该让后面所有帧都解不开
         guard let box = try? AES.GCM.SealedBox(nonce: nonceData(), ciphertext: body, tag: tag),
               let pt = try? AES.GCM.open(box, using: key, authenticating: ad) else { return nil }
+        nonce += 1
         return pt
     }
 }

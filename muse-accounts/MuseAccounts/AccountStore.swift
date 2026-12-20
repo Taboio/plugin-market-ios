@@ -77,7 +77,8 @@ final class AccountRuntime: ObservableObject, Identifiable {
             guard let self else { return }
             while !self.manualOff, !self.connected {
                 await self.connectOnce()
-                if self.connected || self.manualOff { break }
+                if self.manualOff { break }
+                if self.connected { break }
                 self.reconnectAttempt += 1
                 let delay = min(15.0, pow(2.0, Double(min(self.reconnectAttempt - 1, 4))))
                 if !self.status.contains("未放行"), !self.status.contains("登录失效") {
@@ -86,6 +87,8 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
             self.connectTask = nil
+            // 断开通知恰好落在任务收尾时 ensureConnected 会被旧任务挡住，这里补一脚
+            if !self.manualOff, !self.connected { self.ensureConnected() }
         }
     }
 
@@ -147,7 +150,13 @@ final class AccountRuntime: ObservableObject, Identifiable {
             reconnectAttempt = 0
             pingFailures = 0
             status = "已连接"
-            try await subscribe(sessionId: nil)
+            let sub = try await subscribe(sessionId: nil)
+            guard sub == 200 else {
+                connected = false; subscribedKeys = []; buffers = []
+                conn.disconnect(); self.conn = nil
+                throw NSError(domain: "Muse", code: 10,
+                              userInfo: [NSLocalizedDescriptionKey: "订阅失败（\(sub)），自动重连"])
+            }
             startKeepalive()
             // 名称头像/会话列表串行后台拉：一连上就并发三四个请求抢发送队列，
             // 是连上几秒卡顿/被踢的诱因之一；串行不堵发消息。
@@ -175,7 +184,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
 
     private func startKeepalive() {
         pingTimer?.invalidate()
-        pingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+        pingTimer = Timer.scheduledTimer(withTimeInterval: 25, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.pingOrReconnect() }
         }
         refreshTask?.cancel()
@@ -199,15 +208,15 @@ final class AccountRuntime: ObservableObject, Identifiable {
 
     private func pingOrReconnect() async {
         guard connected, let conn else { return }
-        // 最近 20 秒收到过帧说明通道活着，不用 ping
-        if Date().timeIntervalSince(conn.lastReceiveAt) < 20 {
+        // 最近 60 秒收到过帧说明通道活着，不用 ping（叠号式保活：别频繁探活误杀）
+        if Date().timeIntervalSince(conn.lastReceiveAt) < 60 {
             pingFailures = 0
             return
         }
         // WebSocket 协议 ping，不占 Noise 队列、不依赖未知 RPC 路径
         if await conn.wsPing() { pingFailures = 0; return }
         pingFailures += 1
-        if pingFailures >= 2, connected, !manualOff {
+        if pingFailures >= 3, Date().timeIntervalSince(conn.lastReceiveAt) > 90, connected, !manualOff {
             pingFailures = 0
             log("心跳连续无响应，自动重连")
             status = "重连中…"
@@ -416,6 +425,15 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 }
             } else if let d = v as? [String: Any] {
                 for (k, val) in d {
+                    // 明确的媒体字段名：值即使没后缀/没 /media/ 也认
+                    if ["original", "url", "path", "image_path", "file_path", "src", "href"]
+                        .contains(k), let s = val as? String, !s.isEmpty,
+                       !s.hasPrefix("http") || isMedia(s) || s.contains("metaaivm") {
+                        let cleaned = s.hasPrefix("sandbox://")
+                            ? String(s.dropFirst("sandbox://".count)) : s
+                        if !out.contains(cleaned) { out.append(cleaned) }
+                        continue
+                    }
                     // variants 里只取 original，避免同一图多尺寸重复拉
                     if k == "variants", let variants = val as? [String: Any] {
                         if let orig = variants["original"] { walk(orig) }
@@ -435,12 +453,17 @@ final class AccountRuntime: ObservableObject, Identifiable {
         let sid = resolveSessionId(payload)
         let urls = Self.mediaURLs(in: payload["data"] ?? payload)
         log("presentation 附件 \(urls.count) 个 → 会话 \(sid.isEmpty ? "主聊天" : sid)")
+        if urls.isEmpty {
+            log("presentation 没找到媒体URL，data字段：\(payload.dict("data").keys.sorted().joined(separator: ","))")
+        }
         for url in urls { fetchMedia(url: url, sessionId: sid) }
     }
 
     private func fetchMedia(url: String, sessionId: String) {
-        guard !fetchedMedia.contains(url) else { return }
-        fetchedMedia.insert(url)
+        // 去重按「会话+URL」：全局去重会让图片只进第一个会话，群聊/单聊另一边永远看不到
+        let dedupKey = sessionId + "|" + url
+        guard !fetchedMedia.contains(dedupKey) else { return }
+        fetchedMedia.insert(dedupKey)
         // URL 可能是完整 https://<vm>.metaaivm.com/...（只在隧道内可达，取 path 走隧道）
         // 也可能是 /media/raw/... 相对路径
         var path = url
@@ -450,11 +473,24 @@ final class AccountRuntime: ObservableObject, Identifiable {
         }
         if !path.hasPrefix("/") { path = "/" + path }
         let name = path.split(separator: "/").last.map(String.init) ?? "附件"
+        // 路径候选：原样 / media/raw / fs/raw，形态没钉死就逐个试
+        var candidates = [path]
+        let bare = String(path.drop(while: { $0 == "/" }))
+        for pre in ["/media/raw/", "/fs/raw/"] {
+            if !bare.hasPrefix("media/raw/"), !bare.hasPrefix("fs/raw/") {
+                candidates.append(pre + bare)
+            }
+        }
         Task {
             for attempt in 0..<3 {
-                if let conn,
-                   let resp = try? await conn.call(verb: "GET", path: path, timeout: 60),
-                   resp.status == 200, !resp.body.isEmpty {
+                var resp: RPCResponse?
+                if let conn {
+                    for cand in candidates {
+                        if let r = try? await conn.call(verb: "GET", path: cand, timeout: 60),
+                           r.status == 200, !r.body.isEmpty { resp = r; break }
+                    }
+                }
+                if let resp {
                     log("附件拉取成功 \(name) \(resp.body.count) 字节")
                     var list = self.messages[sessionId] ?? []
                     if UIImage(data: resp.body) != nil {
@@ -472,7 +508,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
                 log("附件拉取失败 \(name) 第 \(attempt + 1) 次")
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
             }
-            self.fetchedMedia.remove(url)
+            self.fetchedMedia.remove(dedupKey)
             var list = self.messages[sessionId] ?? []
             list.append(ChatMessage(role: "system",
                                     text: "附件 \(name) 没拉下来，去官方 App 看这张图。",
@@ -821,6 +857,7 @@ final class AccountRuntime: ObservableObject, Identifiable {
 final class Store: ObservableObject {
     @Published var runtimes: [AccountRuntime] = []
     @Published var logs: [String] = []
+    @Published var groupTargetId: String? // 群聊@单选，存 Store 切 Tab 不丢
     @Published var groupIds: [String] = [] { // 群聊选中的账号（持久保存）
         didSet { UserDefaults.standard.set(groupIds, forKey: "groupIds") }
     }
@@ -903,8 +940,13 @@ final class Store: ObservableObject {
         let saved = UserDefaults.standard.stringArray(forKey: "groupIds") ?? []
         let valid = saved.filter { id in runtimes.contains { $0.id == id } }
         groupIds = valid.isEmpty ? Array(runtimes.prefix(2).map { $0.id }) : valid
-        // 连接预热：App 一打开就把所有账号连上订阅好，进群聊不用现等
-        for rt in runtimes { rt.ensureConnected() }
+        // 连接预热错峰：同出口多号同时连易触发限流（叠号同代理保活思路），间隔 1.5 秒
+        for (i, rt) in runtimes.enumerated() {
+            if i == 0 { rt.ensureConnected() } else {
+                Task { try? await Task.sleep(nanoseconds: UInt64(i) * 1_500_000_000)
+                       rt.ensureConnected() }
+            }
+        }
     }
     func save() {
         let accounts = runtimes.map { $0.account }

@@ -292,8 +292,9 @@ final class HatchConnection {
     private func receiveLoop(_ t: URLSessionWebSocketTask) async {
         while connected, task === t {
             do {
-                let data = try await receiveData(t)
+                let msg = try await t.receive()
                 lastReceiveAt = Date()
+                guard case .data(let data) = msg else { continue } // 文本帧不是 Noise 帧，忽略防 nonce 错位
                 guard let plain = recvCipher?.decrypt(ad: Data(), ciphertext: data) else {
                     // nonce 已错位，后续帧也解不开：立即断开走自动重连，别假活
                     let e = NSError(domain: "Muse", code: 5,
@@ -339,8 +340,9 @@ final class HatchConnection {
         case .response(let sid, let status, let body, let end):
             lock.lock()
             if let cont = firstResponse.removeValue(forKey: sid) {
+                let handler = chunkHandlers[sid]
                 lock.unlock(); cont.resume(returning: status)
-                if !body.isEmpty { chunkHandlers[sid]?(body) }
+                if !body.isEmpty { handler?(body) }
             } else if var p = pending[sid] {
                 p.status = status; p.body += body
                 if end { pending.removeValue(forKey: sid); lock.unlock()
