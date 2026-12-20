@@ -317,7 +317,9 @@ struct ChatView: View {
             }
             Composer(text: $text, sending: runtime.replying) { img in
                 let t = text; text = ""
-                Task { await runtime.send(sessionId: sessionId, text: t, image: img) }
+                let wire = store.wireText(runtime: runtime, sessionId: sessionId, text: t)
+                Task { await runtime.send(sessionId: sessionId, text: t, image: img,
+                                          wireText: wire) }
             }
         }
         .navigationTitle(title)
@@ -428,10 +430,22 @@ struct GroupTab: View {
         store.save()
     }
     private func sendToAll(_ t: String, _ img: Data?) {
-        // 双号同时并行：两条独立连接同时发，不等一个答完
+        // 双号同时并行：两条独立连接同时发，不等一个答完。
+        // 记忆融合：共享记忆注入两边，并把其他成员上一条回复互通给每个账号。
         for rt in members {
             let sid = rt.account.groupSessionId
-            Task { await rt.send(sessionId: sid, text: t, image: img) }
+            var extra = ""
+            if store.sharedMemoryEnabled {
+                let others = members.filter { $0.id != rt.id }.compactMap { other -> String? in
+                    guard let last = (other.messages[other.account.groupSessionId] ?? [])
+                        .last(where: { $0.role == "assistant" && $0.done && !$0.text.isEmpty })
+                    else { return nil }
+                    return "【群聊里 \(other.account.name) 上一条回复】\n\(String(last.text.prefix(600)))"
+                }
+                extra = others.joined(separator: "\n\n")
+            }
+            let wire = store.wireText(runtime: rt, sessionId: sid, text: t, extra: extra)
+            Task { await rt.send(sessionId: sid, text: t, image: img, wireText: wire) }
         }
     }
 }
@@ -603,10 +617,22 @@ struct MeTab: View {
         NavigationStack {
             List {
                 Section("叠号Muse") {
-                    LabeledContent("版本", value: "1.0.0")
+                    LabeledContent("版本",
+                                   value: Bundle.main.infoDictionary?["CFBundleShortVersionString"]
+                                       as? String ?? "1.0.1")
                     LabeledContent("账号数", value: "\(store.runtimes.count)")
                     Text("原生直连 Muse 官方通道：邮箱验证码登录、双号并行、批准卡 App 内处理。")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                Section("记忆融合（大号小号一份记忆）") {
+                    Toggle("开启记忆融合", isOn: $store.sharedMemoryEnabled)
+                    Text("官方没有把两个账号记忆在服务端合并的接口。开启后，App 把下面这份共享记忆注入每个账号的会话，群聊里还会互通对方上一条回复，两个 Muse 按同一份记忆回答。记忆改了会自动注入更新版。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextEditor(text: $store.sharedMemory)
+                        .frame(minHeight: 120)
+                        .font(.subheadline)
+                    Button("立即重新同步到两个账号") { store.resyncSharedMemory() }
+                        .disabled(!store.sharedMemoryEnabled)
                 }
                 Section("协议日志（连不上看这里）") {
                     if store.logs.isEmpty {

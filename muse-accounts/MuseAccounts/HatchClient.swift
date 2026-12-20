@@ -1,4 +1,5 @@
 import Foundation
+import CFNetwork
 
 typealias LogFn = (String) -> Void
 
@@ -74,7 +75,9 @@ final class HatchHTTP {
             req.httpBody = jsonData(body)
         }
         let (data, resp) = try await session.data(for: req)
-        let http = resp as! HTTPURLResponse
+        guard let http = resp as? HTTPURLResponse else {
+            throw err("网络响应异常，换网络重试。")
+        }
         mergeCookies(http, url: url)
         let obj = jsonObject(data)
         log("\(method) \(url.path) → \(http.statusCode)")

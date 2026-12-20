@@ -354,18 +354,21 @@ final class AccountRuntime: ObservableObject, Identifiable {
         log("历史 \(sessionId.isEmpty ? "主聊天" : sessionId) \(msgs.count) 条")
     }
 
-    func send(sessionId: String, text: String, image: Data? = nil) async {
+    // text=界面显示原文；wireText=实际发给 Muse 的文本（记忆融合注入时带共享上下文）
+    func send(sessionId: String, text: String, image: Data? = nil,
+              wireText: String? = nil) async {
         guard let conn else { status = "还没连上，先连接"; return }
+        let wire = wireText ?? text
         var list = messages[sessionId] ?? []
         list.append(ChatMessage(role: "user", text: text, accountId: account.id, imageData: image))
         messages[sessionId] = list
         replying = true
-        var body: [String: Any] = ["message": text,
+        var body: [String: Any] = ["message": wire,
                                    "capabilities": ["delta_stream", "chat_cancel"]]
         if !sessionId.isEmpty { body["session_id"] = sessionId }
         if let image {
             body["items"] = [
-                ["type": "text", "text": text],
+                ["type": "text", "text": wire],
                 ["type": "image", "mime_type": "image/jpeg",
                  "data_base64": image.base64EncodedString(), "filename": "photo.jpg"],
             ]
@@ -399,8 +402,49 @@ final class Store: ObservableObject {
     @Published var runtimes: [AccountRuntime] = []
     @Published var logs: [String] = []
     @Published var groupIds: [String] = [] // 群聊选中的账号
+    // 记忆融合：大号小号共用一份共享记忆。官方协议没有服务端记忆合并接口，
+    // App 把共享记忆注入每个账号的会话上下文，两个 Muse 都按同一份记忆回答。
+    @Published var sharedMemoryEnabled: Bool {
+        didSet { UserDefaults.standard.set(sharedMemoryEnabled, forKey: "sharedMemoryEnabled") }
+    }
+    @Published var sharedMemory: String {
+        didSet { UserDefaults.standard.set(sharedMemory, forKey: "sharedMemory") }
+    }
+    private var injectedKeys: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "sharedMemoryInjected") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: "sharedMemoryInjected") }
+    }
 
-    init() { load() }
+    init() {
+        sharedMemoryEnabled = UserDefaults.standard.bool(forKey: "sharedMemoryEnabled")
+        sharedMemory = UserDefaults.standard.string(forKey: "sharedMemory") ?? ""
+        load()
+    }
+
+    // 生成实际发送文本：需要时在用户原文前带共享记忆（每账号每会话每版只注入一次，
+    // 记忆改了自动注入更新版）；extra 为群聊里其他成员的上一条回复（互通上下文）。
+    func wireText(runtime: AccountRuntime, sessionId: String, text: String,
+                  extra: String = "") -> String {
+        var parts: [String] = []
+        let memory = sharedMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if sharedMemoryEnabled, !memory.isEmpty {
+            let key = "\(runtime.id)|\(sessionId)|\(memory.hashValue)"
+            if !injectedKeys.contains(key) {
+                var keys = injectedKeys; keys.insert(key); injectedKeys = keys
+                parts.append("【共享记忆·大号小号融合】下面这份记忆是我的两个 Muse 账号共用的，请记住并按它回答，之后不用复述：\n\(memory)")
+                log("共享记忆已注入 \(runtime.account.name)")
+            }
+        }
+        if !extra.isEmpty { parts.append(extra) }
+        if parts.isEmpty { return text }
+        return parts.joined(separator: "\n\n") + "\n\n【我这次说的话】\n" + text
+    }
+
+    // 立即同步：清掉注入记录，下次给每个账号发消息时重新注入最新共享记忆
+    func resyncSharedMemory() {
+        injectedKeys = []
+        log("共享记忆已标记重新同步，下次发消息注入两个账号")
+    }
 
     func log(_ s: String) {
         let line = "\(Self.time()) \(s)"
