@@ -11,7 +11,7 @@ enum Keychain {
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
         SecItemAdd(add as CFDictionary, nil)
     }
-    static func load(_ key: String) -> Data? {
+    static func load(_ key: String) -> Data ? {
         var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                 kSecAttrAccount as String: key]
         q[kSecReturnData as String] = true
@@ -28,18 +28,18 @@ enum Keychain {
 }
 
 func jsonObject(_ data: Data) -> [String: Any] {
-    (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    (try? JSONSerialization.jsonObject(with : data)) as? [String : Any] ?? [:]
 }
 func jsonData(_ obj: Any) -> Data {
-    (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
+    (try? JSONSerialization.data(withJSONObject : obj)) ?? Data("{}".utf8)
 }
 extension Dictionary where Key == String, Value == Any {
     func str(_ keys: String...) -> String {
         for k in keys { if let v = self[k] as? String, !v.isEmpty { return v } }
         return ""
     }
-    func dict(_ key: String) -> [String: Any] { self[key] as? [String: Any] ?? [:] }
-    func arr(_ key: String) -> [[String: Any]] { self[key] as? [[String: Any]] ?? [] }
+    func dict(_ key: String) -> [String: Any] { self[key] as? [String : Any] ?? [:] }
+    func arr(_ key: String) -> [[String: Any]] { self[key] as? [[String : Any]] ?? [] }
     func num(_ key: String) -> Double {
         if let v = self[key] as? Double { return v }
         if let v = self[key] as? Int { return Double(v) }
@@ -62,7 +62,7 @@ struct RelayAccount: Identifiable, Equatable {
     var status: String
     var avatarRelayPath: String
     var themeColor: String
-    var displayName: String { name.isEmpty ? email : name }
+    var displayName: String { name.isEmpty ? email  : name }
     var online: Bool { status == "connected" || status == "logged_in" || status == "subscribed" }
 }
 

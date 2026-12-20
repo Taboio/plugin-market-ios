@@ -45,15 +45,15 @@ tokens[ep.key] = t
 }
 }
 paired = !tokens.isEmpty
-hiddenSessions = Set(UserDefaults.standard.stringArray(forKey: "hiddenSessions")?? [])
-hiddenSpaces = Set(UserDefaults.standard.stringArray(forKey: "hiddenSpaces")?? [])
+hiddenSessions = Set(UserDefaults.standard.stringArray(forKey: "hiddenSessions") ?? [])
+hiddenSpaces = Set(UserDefaults.standard.stringArray(forKey: "hiddenSpaces") ?? [])
 if let d = UserDefaults.standard.data(forKey: "tasks"),
-let t = try? JSONDecoder().decode([TaskItem].self, from: d) { tasks = t}
+let t = try? JSONDecoder().decode([TaskItem].self, from : d) { tasks = t}
 }
 
 func showToast(_ s: String) {
 toast = s
-Task { try? await Task.sleep(nanoseconds: 2_200_000_000); if toast == s { toast = ""}}
+Task { try? await Task.sleep(nanoseconds : 2_200_000_000); if toast == s { toast = ""}}
 }
 
 // MARK: 配对
@@ -66,7 +66,7 @@ req.httpMethod = "POST"
 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
 req.httpBody = jsonData(["code": code])
 req.timeoutInterval = 15
-if let (data, resp) = try? await URLSession.shared.data(for: req),
+if let (data, resp) = try? await URLSession.shared.data(for : req),
 (resp as? HTTPURLResponse)?.statusCode == 200 {
 let token = jsonObject(data).str("token")
 if !token.isEmpty {
@@ -92,7 +92,7 @@ private func base(_ ep: String) -> String {
 Self.endpoints.first { $0.key == ep }?.base ?? Self.endpoints[0].base
 }
 @discardableResult
-func api(_ ep: String, _ method: String, _ path: String, body: [String: Any]? = nil) async -> (Int, [String: Any]) {
+func api(_ ep: String, _ method: String, _ path: String, body: [String: Any] ? = nil) async -> (Int, [String : Any]) {
 guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return (0, [:])}
 var req = URLRequest(url: url)
 req.httpMethod = method
@@ -104,15 +104,15 @@ req.httpBody = jsonData(body)
 }
 do {
 let (data, resp) = try await URLSession.shared.data(for: req)
-return ((resp as? HTTPURLResponse)?.statusCode?? 0, jsonObject(data))
+return ((resp as? HTTPURLResponse)?.statusCode ?? 0, jsonObject(data))
 } catch { return (0, ["error": error.localizedDescription])}
 }
-func apiData(_ ep: String, _ path: String) async -> Data? {
+func apiData(_ ep: String, _ path: String) async -> Data ? {
 guard let token = tokens[ep], let url = URL(string: base(ep) + path) else { return nil}
 var req = URLRequest(url: url)
 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
 req.timeoutInterval = 30
-guard let (data, resp) = try? await URLSession.shared.data(for: req),
+guard let (data, resp) = try? await URLSession.shared.data(for : req),
 (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil}
 return data
 }
@@ -145,7 +145,7 @@ avatarRelayPath: a.str("avatar_relay_path"), themeColor: a.str("theme_color")))
 // 同邮箱多分片去重：AWS 优先
 var seen = Set<String>(); var dedup: [RelayAccount] = []
 for a in all {
-let k = a.email.isEmpty ? a.id: a.email.lowercased()
+let k = a.email.isEmpty ? a.id : a.email.lowercased()
 if seen.insert(k).inserted { dedup.append(a)}
 }
 accounts = dedup
@@ -162,13 +162,13 @@ var out: [SessionInfo] = []
 for a in accounts {
 let (code, obj) = await api(a.endpoint, "GET", "/api/accounts/\(a.accountId)/sessions")
 guard code == 200 else { continue}
-let list = obj.arr("sessions").isEmpty ? obj.dict("result").arr("sessions"): obj.arr("sessions")
+let list = obj.arr("sessions").isEmpty ? obj.dict("result").arr("sessions") : obj.arr("sessions")
 for s in list {
 let sid = s.str("session_id", "id"); if sid.isEmpty { continue}
 let key = "\(a.id)|\(sid)"
 if hiddenSessions.contains(key) { continue}
 out.append(SessionInfo(id: key, accountKey: a.id, sessionId: sid,
-title: s.str("title").isEmpty ? "旁聊": s.str("title"),
+title: s.str("title").isEmpty ? "旁聊" : s.str("title"),
 isPrimary: s.bool("is_primary"),
 unread: Int(s.num("unread_count"))))
 }
@@ -208,7 +208,7 @@ for ep in Self.endpoints where tokens[ep.key] != nil {
 _ = await api(ep.key, "PUT", "/api/memory",
 body: ["enabled": memoryEnabled, "text": memoryText])
 }
-showToast(memoryEnabled? "记忆融合已开，全部号共享": "记忆融合已关")
+showToast(memoryEnabled ? "记忆融合已开，全部号共享" : "记忆融合已关")
 }
 
 // MARK: 头像 / 媒体
@@ -220,7 +220,7 @@ func loadMedia(accountKey: String, path: String) async {
 let key = accountKey + "|" + path
 guard mediaCache[key] == nil,
 let a = accounts.first(where: { $0.id == accountKey}) else { return}
-let full = path.hasPrefix("/")? path: "/api/accounts/\(a.accountId)/media?url=\(path.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed)?? path)"
+let full = path.hasPrefix("/") ? path : "/api/accounts/\(a.accountId)/media?url=\(path.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed) ?? path)"
 if let d = await apiData(a.endpoint, full) { mediaCache[key] = d}
 }
 
@@ -240,8 +240,8 @@ guard code == 200 else { return}
 var msgs: [Msg] = []
 for m in obj.arr("messages") {
 let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty { continue}
-msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString: m.str("id"),
-role: m.str("role").isEmpty ? "assistant": m.str("role"),
+msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString : m.str("id"),
+role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: text, accountKey: a.id, sessionId: sid,
 mediaPaths: mediaPaths(m)))
 }
@@ -252,7 +252,7 @@ var out: [String] = []
 if let arr = m["media"] as? [Any] {
 for item in arr {
 if let s = item as? String { out.append(s)}
-else if let d = item as? [String: Any] {
+else if let d = item as? [String : Any] {
 let p = d.str("relay_path", "url", "path")
 if !p.isEmpty { out.append(p)}
 }
@@ -284,7 +284,7 @@ body["items"] = [["type": "image", "mime_type": "image/jpeg",
 let (code, obj) = await api(a.endpoint, "POST", "/api/accounts/\(a.accountId)/send", body: body)
 if code != 200 {
 replying.remove(a.id)
-showToast(obj.str("error").isEmpty ? "发送失败，检查中转连接": obj.str("error"))
+showToast(obj.str("error").isEmpty ? "发送失败，检查中转连接" : obj.str("error"))
 }
 }
 
@@ -317,9 +317,9 @@ guard code == 200 else { return}
 var msgs: [Msg] = []
 for m in obj.arr("messages") {
 let aid = m.str("account_id")
-let key = accounts.first { $0.accountId == aid}?.id?? ""
-msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString: m.str("id"),
-role: m.str("role").isEmpty ? "assistant": m.str("role"),
+let key = accounts.first { $0.accountId == aid}?.id ?? ""
+msgs.append(Msg(id: m.str("id").isEmpty ? UUID().uuidString : m.str("id"),
+role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"), accountKey: key,
 sessionId: m.str("session_id"), mediaPaths: mediaPaths(m)))
 }
@@ -339,7 +339,7 @@ body["items"] = [["type": "image", "mime_type": "image/jpeg",
 let (code, obj) = await api(groupEndpoint, "POST", "/api/groups/\(groupId)/send", body: body)
 if code != 200 {
 replying = []
-showToast(obj.str("error").isEmpty ? "群发失败": obj.str("error"))
+showToast(obj.str("error").isEmpty ? "群发失败" : obj.str("error"))
 }
 }
 
@@ -354,7 +354,7 @@ if aid.isEmpty { continue}
 let (c2, o2) = await api(ep.key, "POST", "/api/accounts/\(aid)/login/start",
 body: ["email": email])
 if c2 == 200 { return (aid, ep.key, "")}
-return (aid, ep.key, o2.str("error").isEmpty ? "验证码发送失败": o2.str("error"))
+return (aid, ep.key, o2.str("error").isEmpty ? "验证码发送失败" : o2.str("error"))
 }
 return ("", "", "中转没连上，先配对")
 }
@@ -365,7 +365,7 @@ if c == 200 {
 if o.bool("needs_selection") { return (o.arr("candidates"), "")}
 await refreshAll(); return ([], "")
 }
-return ([], o.str("error").isEmpty ? "验证码不对或过期": o.str("error"))
+return ([], o.str("error").isEmpty ? "验证码不对或过期" : o.str("error"))
 }
 func selectAccount(endpoint: String, accountId: String, candidateId: String) async {
 _ = await api(endpoint, "POST", "/api/accounts/\(accountId)/login/select",
@@ -392,7 +392,7 @@ if code == 200 {
 approvals.removeAll { $0.id == ap.id}
 showToast("已处理，只对 \(a.displayName) 生效")
 } else {
-showToast(obj.str("error").isEmpty ? "批准回传失败，去官方 App 点": obj.str("error"))
+showToast(obj.str("error").isEmpty ? "批准回传失败，去官方 App 点" : obj.str("error"))
 }
 }
 
@@ -401,7 +401,7 @@ func deleteSpace(_ s: SpaceItem) async {
 hiddenSpaces.insert(s.id)
 UserDefaults.standard.set(Array(hiddenSpaces), forKey: "hiddenSpaces")
 spaces.removeAll { $0.id == s.id}
-let sid = s.id.split(separator: "|", maxSplits: 1).last.map(String.init)?? ""
+let sid = s.id.split(separator: "|", maxSplits: 1).last.map(String.init) ?? ""
 _ = await api(s.endpoint, "DELETE", "/api/spaces/\(sid)")
 showToast("已删除空间「\(s.name)」")
 }
@@ -426,7 +426,7 @@ showToast("消息已清理")
 // MARK: 任务
 func publishTask(title: String, account: RelayAccount?) async {
 let item = TaskItem(id: UUID().uuidString, title: title, status: "进行中",
-accountKey: account?.id?? "")
+accountKey: account?.id ?? "")
 tasks.insert(item, at: 0); saveTasks()
 if let account {
 _ = await api(account.endpoint, "POST", "/api/tasks",
@@ -460,7 +460,7 @@ receiveWS(ep, task)
 // 保活 ping
 Task { [weak self] in
 while let self, self.wsTasks[ep] === task {
-try? await Task.sleep(nanoseconds: 25_000_000_000)
+try? await Task.sleep(nanoseconds : 25_000_000_000)
 task.sendPing { _ in}
 }
 }
@@ -478,7 +478,7 @@ self.handleEvent(ep, jsonObject(d))
 self.receiveWS(ep, task)
 case.failure:
 self.wsTasks[ep] = nil
-try? await Task.sleep(nanoseconds: 3_000_000_000)
+try? await Task.sleep(nanoseconds : 3_000_000_000)
 self.connectWS(ep)
 await self.refreshAll()
 }
@@ -489,7 +489,7 @@ await self.refreshAll()
 private func handleEvent(_ ep: String, _ e: [String: Any]) {
 let type = e.str("type")
 let aid = e.str("account_id")
-let accountKey = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id?? "\(ep)|\(aid)"
+let accountKey = accounts.first { $0.endpoint == ep && $0.accountId == aid}?.id ?? "\(ep)|\(aid)"
 let sessionId = e.str("session_id")
 let payload = e.dict("payload")
 switch type {
@@ -552,7 +552,7 @@ private func finishStream(accountKey: String, sessionId: String, groupId: String
 let text = payload.str("text")
 let mid = payload.str("message_id")
 // 去重：同一 message_id 或同账号同文只收一次
-let fingerprint = mid.isEmpty ? "\(accountKey)|\(sessionId)|\(text)": mid
+let fingerprint = mid.isEmpty ? "\(accountKey)|\(sessionId)|\(text)" : mid
 let key = accountKey + "|" + sessionId + "|" + groupId
 let streamId = streamMsgId[key]
 streamMsgId[key] = nil
@@ -573,7 +573,7 @@ if !text.isEmpty { groupMessages[i].text = text}
 groupMessages[i].done = true
 groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
 } else if !text.isEmpty || !media.isEmpty {
-groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString: mid,
+groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
 sessionId: sessionId, mediaPaths: media))
 }
@@ -585,7 +585,7 @@ if !text.isEmpty { list[i].text = text}
 list[i].done = true
 list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
 } else if !text.isEmpty || !media.isEmpty {
-list.append(Msg(id: mid.isEmpty ? UUID().uuidString: mid,
+list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
 sessionId: sessionId, mediaPaths: media))
 }
@@ -608,18 +608,18 @@ Task { await loadMedia(accountKey: accountKey, path: path)}
 }
 private func parseApprovals(accountKey: String, payload: [String: Any]) {
 var cards: [Approval] = []
-let rawList = payload.arr("approvals").isEmpty ? payload.arr("cards"): payload.arr("approvals")
+let rawList = payload.arr("approvals").isEmpty ? payload.arr("cards") : payload.arr("approvals")
 for c in rawList {
 let aid = c.str("id", "approval_id"); if aid.isEmpty { continue}
 var opts: [(String, String)] = []
 for o in c.arr("options") {
 let d = o.str("decision", "value", "id")
-if !d.isEmpty { opts.append((d, o.str("label").isEmpty ? d: o.str("label")))}
+if !d.isEmpty { opts.append((d, o.str("label").isEmpty ? d : o.str("label")))}
 }
 if opts.isEmpty { opts = [("allow_once", "批准"), ("deny_once", "拒绝")]}
 cards.append(Approval(id: "\(accountKey)|\(aid)", accountKey: accountKey,
 approvalId: aid,
-title: c.str("title").isEmpty ? "批准请求": c.str("title"),
+title: c.str("title").isEmpty ? "批准请求" : c.str("title"),
 detail: c.str("detail", "description", "summary"),
 options: opts))
 }

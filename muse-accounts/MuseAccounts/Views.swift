@@ -55,7 +55,7 @@ struct Orb: View {
     var seed: Int = 0
     var size: CGFloat = 50
     var busy: Bool = false
-    var imageData: Data? = nil
+    var imageData: Data ? = nil
     @State private var morph = false
     var body: some View {
         ZStack {
@@ -66,12 +66,12 @@ struct Orb: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * (morph ? 0.58 : 0.42)))
-        .shadow(color: busy ? Theme.cyan.opacity(0.8) : .black.opacity(0.4),
-                radius: busy ? 13 : 8, y: 4)
-        .scaleEffect(morph ? 1.04 : 0.97)
+        .clipShape(RoundedRectangle(cornerRadius: size * (morph ? 0.58  : 0.42)))
+        .shadow(color: busy ? Theme.cyan.opacity(0.8)  : .black.opacity(0.4),
+                radius: busy ? 13  : 8, y: 4)
+        .scaleEffect(morph ? 1.04  : 0.97)
         .onAppear {
-            withAnimation(.easeInOut(duration: busy ? 0.8 : 3.5).repeatForever(autoreverses: true)) {
+            withAnimation(.easeInOut(duration: busy ? 0.8  : 3.5).repeatForever(autoreverses: true)) {
                 morph = true
             }
         }
@@ -83,11 +83,11 @@ struct Tag: View {
     var ok: Bool = true
     var body: some View {
         Text(text).font(.system(size: 11, weight: .semibold))
-            .foregroundColor(ok ? Theme.ok : Theme.warn)
+            .foregroundColor(ok ? Theme.ok  : Theme.warn)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .background((ok ? Theme.ok : Theme.warn).opacity(0.14))
+            .background((ok ? Theme.ok  : Theme.warn).opacity(0.14))
             .clipShape(Capsule())
-            .overlay(Capsule().stroke((ok ? Theme.ok : Theme.warn).opacity(0.3)))
+            .overlay(Capsule().stroke((ok ? Theme.ok  : Theme.warn).opacity(0.3)))
     }
 }
 
@@ -152,9 +152,9 @@ struct RootView: View {
             }
             Spacer()
             HStack(spacing: 7) {
-                Circle().fill(store.relayOK ? Theme.ok : Theme.warn)
+                Circle().fill(store.relayOK ? Theme.ok  : Theme.warn)
                     .frame(width: 8, height: 8)
-                    .shadow(color: store.relayOK ? Theme.ok : Theme.warn, radius: 5)
+                    .shadow(color: store.relayOK ? Theme.ok  : Theme.warn, radius: 5)
                 Text(store.relayLabel).font(.system(size: 12))
                     .foregroundColor(Color(red: 0.75, green: 0.91, blue: 1))
             }
@@ -180,7 +180,7 @@ struct RootView: View {
                                 Image(systemName: tabs[i].2).font(.system(size: 21))
                                 Text(tabs[i].0).font(.system(size: 11.5, weight: .semibold))
                             }
-                            .foregroundColor(tab == i ? .white : Theme.muted)
+                            .foregroundColor(tab == i ? .white  : Theme.muted)
                             .frame(width: w, height: 52)
                         }
                     }
@@ -232,7 +232,7 @@ struct PairView: View {
                         if !ok { err = "配对码不对，或中转连不上" }
                     }
                 } label: {
-                    Text(busy ? "连接中…" : "连接中转").font(.system(size: 16, weight: .semibold))
+                    Text(busy ? "连接中…"  : "连接中转").font(.system(size: 16, weight: .semibold))
                         .foregroundColor(.white).frame(maxWidth: .infinity).padding(.vertical, 15)
                         .background(Theme.grad).clipShape(Capsule())
                         .shadow(color: Theme.cyan.opacity(0.45), radius: 12, y: 5)
@@ -263,13 +263,13 @@ struct MessagesPage: View {
                                         HStack(spacing: 8) {
                                             Text(a.displayName).font(.system(size: 16, weight: .semibold))
                                                 .foregroundColor(Theme.ink)
-                                            Tag(text: a.online ? "在线" : "连接中", ok: a.online)
+                                            Tag(text: a.online ? "在线"  : "连接中", ok: a.online)
                                         }
                                         Text(lastText(a)).font(.system(size: 13))
                                             .foregroundColor(Theme.muted).lineLimit(1)
                                     }
                                     Spacer()
-                                    Text(a.endpoint == "aws" ? "AWS" : "CF")
+                                    Text(a.endpoint == "aws" ? "AWS"  : "CF")
                                         .font(.system(size: 12)).foregroundColor(Theme.faint)
                                 }
                                 .padding(15).contentShape(Rectangle())
@@ -321,7 +321,7 @@ struct MessagesPage: View {
         }
     }
     private func lastText(_ a: RelayAccount) -> String {
-        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步" : "正在连接中转…")
+        store.chatMessages[a.id]?.last?.text ?? (a.online ? "名称头像已同步"  : "正在连接中转…")
     }
 }
 
@@ -336,17 +336,17 @@ struct Bubble: View {
                 VStack(spacing: 4) {
                     Orb(seed: seed, size: 42, busy: !msg.done,
                         imageData: account.flatMap { store.avatarCache[$0.id] })
-                    Text(account?.displayName ?? "").font(.system(size: 11))
+                    Text(account?.displayName ?? "").font(.system(size : 11))
                         .foregroundColor(Theme.muted).lineLimit(1)
                 }.frame(width: 52)
             }
-            VStack(alignment: msg.role == "user" ? .trailing : .leading, spacing: 8) {
+            VStack(alignment: msg.role == "user" ? .trailing  : .leading, spacing: 8) {
                 if !msg.text.isEmpty {
                     Text(msg.text).font(.system(size: 15)).lineSpacing(4)
-                        .foregroundColor(msg.role == "user" ? .white : Theme.ink)
+                        .foregroundColor(msg.role == "user" ? .white  : Theme.ink)
                         .padding(.horizontal, 15).padding(.vertical, 12)
                         .background(msg.role == "user"
-                            ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.06, green: 0.65, blue: 0.91),
+                            ? AnyShapeStyle(LinearGradient(colors : [Color(red: 0.06, green: 0.65, blue: 0.91),
                                                                     Color(red: 0.15, green: 0.39, blue: 0.92)],
                                                            startPoint: .topLeading, endPoint: .bottomTrailing))
                             : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.63, green: 0.86, blue: 1).opacity(0.16),
@@ -354,8 +354,8 @@ struct Bubble: View {
                                                            startPoint: .topLeading, endPoint: .bottomTrailing)))
                         .clipShape(RoundedRectangle(cornerRadius: 22))
                         .overlay(RoundedRectangle(cornerRadius: 22)
-                            .stroke(msg.role == "user" ? Color.clear : Theme.line))
-                        .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4) : .clear, radius: 13, y: 5)
+                            .stroke(msg.role == "user" ? Color.clear  : Theme.line))
+                        .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4)  : .clear, radius: 13, y: 5)
                 }
                 ForEach(msg.mediaPaths, id: \.self) { path in
                     MediaImage(accountKey: msg.accountKey, path: path)
@@ -385,7 +385,7 @@ struct TypingDots: View {
         HStack(spacing: 5) {
             ForEach(0..<3, id: \.self) { i in
                 Circle().fill(Theme.cyan).frame(width: 7, height: 7)
-                    .offset(y: up ? -5 : 0)
+                    .offset(y: up ? -5  : 0)
                     .animation(.easeInOut(duration: 0.5).repeatForever().delay(Double(i) * 0.15), value: up)
             }
         }.onAppear { up = true }
@@ -433,7 +433,7 @@ struct Composer: View {
     var body: some View {
         HStack(spacing: 7) {
             PhotosPicker(selection: $pickerItem, matching: .images) {
-                Image(systemName: imageData == nil ? "plus" : "photo.fill")
+                Image(systemName: imageData == nil ? "plus"  : "photo.fill")
                     .font(.system(size: 18, weight: .bold)).foregroundColor(.white)
                     .frame(width: 42, height: 42).background(Theme.grad).clipShape(Circle())
                     .shadow(color: Theme.cyan.opacity(0.45), radius: 9, y: 3)
@@ -462,7 +462,7 @@ struct Composer: View {
         .shadow(color: .black.opacity(0.35), radius: 18, y: 8)
         .onChange(of: pickerItem) { _, item in
             Task {
-                guard let item, let d = try? await item.loadTransferable(type: Data.self),
+                guard let item, let d = try? await item.loadTransferable(type : Data.self),
                       let ui = UIImage(data: d) else { return }
                 imageData = ui.jpegData(compressionQuality: 0.82)
             }
@@ -487,12 +487,12 @@ struct ApprovalCardView: View {
                         Task { await store.decide(card, decision: opt.decision) }
                     } label: {
                         Text(opt.label).font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(primary ? .white : Theme.ink)
+                            .foregroundColor(primary ? .white  : Theme.ink)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .background(primary ? AnyShapeStyle(Theme.grad)
                                                 : AnyShapeStyle(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10)))
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(primary ? Color.clear : Theme.line))
+                            .overlay(Capsule().stroke(primary ? Color.clear  : Theme.line))
                     }
                 }
             }
@@ -532,7 +532,7 @@ struct ChatPage: View {
                         Text(account.displayName).font(.system(size: 17, weight: .bold))
                             .foregroundColor(Theme.ink)
                         Text(store.replying.contains(account.id) ? "正在回复…"
-                             : (account.online ? "在线 · 中转常驻" : "连接中…"))
+                             : (account.online ? "在线 · 中转常驻"  : "连接中…"))
                             .font(.system(size: 12)).foregroundColor(Theme.muted)
                     }
                     Spacer()
@@ -580,7 +580,7 @@ struct GroupPage: View {
                 HStack(spacing: 8) {
                     ForEach(Array(store.accounts.enumerated()), id: \.element.id) { i, a in
                         Button {
-                            mention = (mention?.id == a.id) ? nil : a
+                            mention = (mention?.id == a.id) ? nil  : a
                             store.showToast(mention == nil ? "取消单选，群里都回复"
                                             : "已选中 \(a.displayName)，只它回复")
                         } label: {
@@ -591,12 +591,12 @@ struct GroupPage: View {
                             }
                             .padding(.leading, 7).padding(.trailing, 13).padding(.vertical, 6)
                             .background(mention?.id == a.id
-                                ? AnyShapeStyle(LinearGradient(colors: [Theme.cyan.opacity(0.4), Theme.blue.opacity(0.4)],
+                                ? AnyShapeStyle(LinearGradient(colors : [Theme.cyan.opacity(0.4), Theme.blue.opacity(0.4)],
                                                                startPoint: .leading, endPoint: .trailing))
                                 : AnyShapeStyle(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.08)))
                             .clipShape(Capsule())
-                            .overlay(Capsule().stroke(mention?.id == a.id ? Theme.cyan : Theme.line))
-                            .shadow(color: mention?.id == a.id ? Theme.cyan.opacity(0.45) : .clear, radius: 9)
+                            .overlay(Capsule().stroke(mention?.id == a.id ? Theme.cyan  : Theme.line))
+                            .shadow(color: mention?.id == a.id ? Theme.cyan.opacity(0.45)  : .clear, radius: 9)
                         }
                     }
                 }.padding(.horizontal, 16).padding(.bottom, 10)
@@ -605,7 +605,7 @@ struct GroupPage: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         if store.groupMessages.isEmpty {
-                            emptyRow(store.accounts.isEmpty ? "先去「账号」页添加账号" : "发一句话，群里全部号同时回复")
+                            emptyRow(store.accounts.isEmpty ? "先去「账号」页添加账号"  : "发一句话，群里全部号同时回复")
                         }
                         ForEach(store.groupMessages) { m in
                             Bubble(msg: m, account: store.accounts.first { $0.id == m.accountKey })
@@ -651,11 +651,11 @@ struct AccountsPage: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(a.displayName).font(.system(size: 16, weight: .semibold))
                                         .foregroundColor(Theme.ink)
-                                    Text(a.email.isEmpty ? "名称头像已同步" : a.email)
+                                    Text(a.email.isEmpty ? "名称头像已同步"  : a.email)
                                         .font(.system(size: 13)).foregroundColor(Theme.muted).lineLimit(1)
                                 }
                                 Spacer()
-                                Tag(text: a.online ? "在线" : "连接中", ok: a.online)
+                                Tag(text: a.online ? "在线"  : "连接中", ok: a.online)
                                 Menu {
                                     Button("重连") { Task { await store.reconnect(a) } }
                                     Button("删除账号", role: .destructive) {
@@ -734,7 +734,7 @@ struct AddAccountView: View {
                             dismiss()
                         }
                     } label: {
-                        Text("选择 \(c.str("name").isEmpty ? c.str("account_id", "id") : c.str("name"))")
+                        Text("选择 \(c.str("name").isEmpty ? c.str("account_id", "id")  : c.str("name"))")
                             .foregroundColor(Theme.ink).frame(maxWidth: .infinity).padding(.vertical, 13)
                             .background(Color(red: 0.63, green: 0.86, blue: 1).opacity(0.10))
                             .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
@@ -756,7 +756,7 @@ struct AddAccountView: View {
                         busy = false
                     }
                 } label: {
-                    Text(busy ? "处理中…" : (accountId.isEmpty ? "发送验证码" : "确认登录"))
+                    Text(busy ? "处理中…"  : (accountId.isEmpty ? "发送验证码"  : "确认登录"))
                         .font(.system(size: 16, weight: .semibold)).foregroundColor(.white)
                         .frame(maxWidth: .infinity).padding(.vertical, 15)
                         .background(Theme.grad).clipShape(Capsule())
@@ -799,7 +799,7 @@ struct SpacesPage: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 17))
                                 .overlay(RoundedRectangle(cornerRadius: 17).stroke(Theme.line))
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(s.name.isEmpty ? "空间" : s.name)
+                                    Text(s.name.isEmpty ? "空间"  : s.name)
                                         .font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.ink)
                                     if !s.desc.isEmpty {
                                         Text(s.desc).font(.system(size: 13)).foregroundColor(Theme.muted)
@@ -859,7 +859,7 @@ struct MePage: View {
                         Orb(seed: 5)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("小木").font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.ink)
-                            Text("已叠 \(store.accounts.count) 个号 · \(store.memoryEnabled ? "记忆融合中" : "记忆未融合")")
+                            Text("已叠 \(store.accounts.count) 个号 · \(store.memoryEnabled ? "记忆融合中"  : "记忆未融合")")
                                 .font(.system(size: 13)).foregroundColor(Theme.muted)
                         }
                         Spacer()
@@ -968,8 +968,8 @@ struct MePage: View {
                         ForEach(store.tasks) { t in
                             Divider().background(Theme.line.opacity(0.5)).padding(.leading, 15)
                             HStack(spacing: 12) {
-                                Image(systemName: t.status == "已完成" ? "checkmark.circle.fill" : "clock.fill")
-                                    .foregroundColor(t.status == "已完成" ? Theme.ok : Theme.warn)
+                                Image(systemName: t.status == "已完成" ? "checkmark.circle.fill"  : "clock.fill")
+                                    .foregroundColor(t.status == "已完成" ? Theme.ok  : Theme.warn)
                                     .font(.system(size: 20))
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(t.title).font(.system(size: 15, weight: .semibold))
