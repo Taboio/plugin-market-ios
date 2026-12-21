@@ -501,6 +501,18 @@ if p.hasPrefix("sandbox://") { p = String(p.dropFirst("sandbox://".count)) }
 while p.hasPrefix("/") { p = String(p.dropFirst()) }
 return p.lowercased()
 }
+// 同一气泡内图片按身份键去重：同图在各账号历史里 relay_path
+// 只差账号 id，完整字符串判重会把三份变体塞进一个气泡显示三份。
+static func dedupMediaPaths(_ paths: [String]) -> [String] {
+var seen = Set<String>(); var out: [String] = []
+for p in paths where seen.insert(mediaKey(p)).inserted { out.append(p) }
+return out
+}
+static func appendMedia(_ paths: [String], to existing: inout [String]) {
+for p in paths where !existing.contains(where: { mediaKey($0) == mediaKey(p) }) {
+existing.append(p)
+}
+}
 // 文本去重：整段重复、逐句重复、逐行重复都压掉（定稿/历史拼接常见）
 static func stripInjectedText(_ raw: String) -> String {
 var t = raw
@@ -567,6 +579,7 @@ var keptByKey: [String: Int] = [:]
 var seenMedia: [String: Date] = [:]
 for var m in msgs {
 m.text = Self.normalizeText(m.text)
+m.mediaPaths = Self.dedupMediaPaths(m.mediaPaths)
 m.mediaPaths = m.mediaPaths.filter { p in
 guard let prev = seenMedia[m.accountKey + "|" + Self.mediaKey(p)] else { return true }
 return abs(prev.timeIntervalSince(m.time)) > 600
@@ -574,7 +587,7 @@ return abs(prev.timeIntervalSince(m.time)) > 600
 if m.text.isEmpty && m.mediaPaths.isEmpty && m.options.isEmpty { continue }
 if seenIds.contains(m.id) {
 if let i = out.firstIndex(where: { $0.id == m.id }) {
-for p in m.mediaPaths where !out[i].mediaPaths.contains(p) { out[i].mediaPaths.append(p) }
+Self.appendMedia(m.mediaPaths, to: &out[i].mediaPaths)
 if out[i].options.isEmpty { out[i].options = m.options }
 }
 continue
@@ -586,10 +599,8 @@ if let i = keptByKey[key] {
 let adjacent = i == out.count - 1
 if adjacent || (contentWindow > 0 && abs(out[i].time.timeIntervalSince(m.time)) < contentWindow) {
 if out[i].options.isEmpty { out[i].options = m.options }
-for p in m.mediaPaths where !out[i].mediaPaths.contains(p) {
-out[i].mediaPaths.append(p)
-seenMedia[m.accountKey + "|" + Self.mediaKey(p)] = m.time
-}
+Self.appendMedia(m.mediaPaths, to: &out[i].mediaPaths)
+for p in m.mediaPaths { seenMedia[m.accountKey + "|" + Self.mediaKey(p)] = m.time }
 continue
 }
 }
@@ -804,7 +815,7 @@ if let i = out.firstIndex(where: {
 && ((!text.isEmpty && Self.normalizeText($0.text) == text)
 || !mediaBases.isEmpty && !Set($0.mediaPaths.map { Self.mediaKey($0) }).isDisjoint(with: mediaBases))
 }) {
-for p in media where !out[i].mediaPaths.contains(p) { out[i].mediaPaths.append(p) }
+Self.appendMedia(media, to: &out[i].mediaPaths)
 continue
 }
 // 只补官方端独有的用户消息和带图消息，避免把整段历史重复灌进群。
@@ -1175,7 +1186,7 @@ if let streamId { groupMessages.removeAll { $0.id == streamId}}
 if !opts.isEmpty || !media.isEmpty {
 if let i = groupMessages.lastIndex(where: { (!mid.isEmpty && $0.id == mid) || ($0.accountKey == accountKey && $0.text == text) }) {
 if !opts.isEmpty { groupMessages[i].options = opts }
-groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
+groupMessages[i].mediaPaths = Self.dedupMediaPaths(groupMessages[i].mediaPaths + media)
 } else if !opts.isEmpty {
 groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
@@ -1190,7 +1201,7 @@ if !opts.isEmpty || !media.isEmpty {
 var list = chatMessages[lk] ?? []
 if let i = list.lastIndex(where: { (!mid.isEmpty && $0.id == mid) || ($0.accountKey == accountKey && $0.text == text) }) {
 if !opts.isEmpty { list[i].options = opts }
-list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
+list[i].mediaPaths = Self.dedupMediaPaths(list[i].mediaPaths + media)
 } else if !opts.isEmpty {
 list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
@@ -1210,7 +1221,7 @@ if let streamId, let i = groupMessages.firstIndex(where: { $0.id == streamId}) {
 if !text.isEmpty { groupMessages[i].text = text}
 groupMessages[i].done = true
 if !mid.isEmpty { groupMessages[i].id = mid }
-groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
+groupMessages[i].mediaPaths = Self.dedupMediaPaths(groupMessages[i].mediaPaths + media)
 if !opts.isEmpty { groupMessages[i].options = opts }
 } else if !text.isEmpty || !media.isEmpty || !opts.isEmpty {
 groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
@@ -1225,7 +1236,7 @@ if let streamId, let i = list.firstIndex(where: { $0.id == streamId}) {
 if !text.isEmpty { list[i].text = text}
 list[i].done = true
 if !mid.isEmpty { list[i].id = mid }
-list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
+list[i].mediaPaths = Self.dedupMediaPaths(list[i].mediaPaths + media)
 if !opts.isEmpty { list[i].options = opts }
 } else if !text.isEmpty || !media.isEmpty || !opts.isEmpty {
 list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
