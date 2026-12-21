@@ -10,7 +10,8 @@ struct Member: Identifiable, Decodable {
     let is_owner: Bool
     let online: Bool
     let last_active: Double?
-}
+    let tokens: Int?          // Muse 词元，服务器同步后才有
+    let tokens_label: String? // 服务器给的词元说明，如「剩余 12万」
 
 struct Message: Identifiable, Decodable, Equatable {
     let id: Int
@@ -201,23 +202,23 @@ struct MainTabs: View {
                 tabItem(2, "person", "账号")
                 tabItem(3, "sun.max", "我的")
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
+            .padding(.horizontal, 8).padding(.vertical, 4)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.5), lineWidth: 0.5))
             .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
             .padding(.horizontal, 16)
-            .padding(.bottom, 4)
+            .padding(.bottom, 2)
         }
         .background(wxGray.ignoresSafeArea())
     }
     func tabItem(_ i: Int, _ icon: String, _ label: String) -> some View {
         Button { tab = i; if i == 1 { openConv = nil } } label: {
             VStack(spacing: 2) {
-                Image(systemName: tab == i ? icon + ".fill" : icon).font(.system(size: 22))
+                Image(systemName: tab == i ? icon + ".fill" : icon).font(.system(size: 20))
                 Text(label).font(.caption2)
             }
             .foregroundStyle(tab == i ? wxBtn : .secondary)
-            .frame(maxWidth: .infinity).padding(.vertical, 6)
+            .frame(maxWidth: .infinity).padding(.vertical, 4)
             .background(tab == i ? Color.white.opacity(0.65) : .clear, in: Capsule())
         }
     }
@@ -252,7 +253,7 @@ struct MessageList: View {
                                         .overlay(Text("群").foregroundStyle(.white).font(.headline))
                                 } else { Avatar(name: c.title, size: 48) }
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(c.title).font(.body).foregroundStyle(.primary)
+                                    Text(c.title).font(.body).foregroundStyle(Color.black)
                                     Text(c.last.map { "\($0.sender)：\($0.text.isEmpty ? "[图片]" : $0.text)" } ?? "暂无消息")
                                         .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                 }
@@ -267,7 +268,7 @@ struct MessageList: View {
                     }
                 }
             }.background(wxGray)
-        }.padding(.bottom, 76)
+        }.padding(.bottom, 64)
     }
 }
 
@@ -336,7 +337,7 @@ struct ChatView: View {
             .background(Color(red: 0.965, green: 0.965, blue: 0.965))
             .overlay(Divider(), alignment: .top)
         }
-        .padding(.bottom, 72)
+        .padding(.bottom, 60)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task {
@@ -400,7 +401,9 @@ struct AccountView: View {
                                 Avatar(name: m.name, size: 48)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name + (m.is_owner ? "（主人）" : ""))
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(Color.black)
+                                    Text(m.tokens_label ?? (m.tokens.map { "词元：\($0)" } ?? "词元：未同步"))
+                                        .font(.caption).foregroundStyle(Color.gray)
                                     Text(m.online ? "在线" : "离线")
                                         .font(.subheadline)
                                         .foregroundStyle(m.online ? wxBtn : .secondary)
@@ -415,7 +418,7 @@ struct AccountView: View {
                 }
             }.background(wxGray)
         }
-        .padding(.bottom, 76)
+        .padding(.bottom, 64)
         .task { await store.refreshAll() }
     }
 }
@@ -443,6 +446,6 @@ struct MeView: View {
                 Text("退出登录").frame(maxWidth: .infinity).padding(.vertical, 14)
             }.background(.white).padding(.top, 12)
             Spacer()
-        }.padding(.bottom, 76).background(wxGray)
+        }.padding(.bottom, 64).background(wxGray)
     }
 }
