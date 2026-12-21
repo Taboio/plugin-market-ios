@@ -9,26 +9,31 @@ import AVFoundation
 enum Theme {
     static var style: String { UserDefaults.standard.string(forKey: "bgStyle") ?? "white" }
     static var isDark: Bool { style == "dark" }
+    static var isWeChat: Bool { style == "wechat" }
+    static let wxGreen = Color(red:0.027,green:0.757,blue:0.376) // #07C160
+    static let wxOwnBubble = Color(red:0.584,green:0.925,blue:0.412) // #95EC69
+    static let wxBg = Color(red:0.929,green:0.929,blue:0.929) // #EDEDED
+    static let wxBar = Color(red:0.969,green:0.969,blue:0.969) // #F7F7F7
     static var isWhite: Bool { !isDark }
     static var scheme: ColorScheme { isDark ? .dark : .light }
-    static var bg: Color { style == "dark" ? Color(red:0.02,green:0.04,blue:0.08) : style == "lightblue" ? Color(red:0.90,green:0.95,blue:1.0) : .white }
-    static var bgGrad: [Color] { style == "dark" ? [Color(red:0.02,green:0.05,blue:0.10),Color(red:0.01,green:0.02,blue:0.05)] : style == "lightblue" ? [Color(red:0.82,green:0.91,blue:1.0),Color(red:0.95,green:0.98,blue:1.0)] : [.white,Color(red:0.96,green:0.98,blue:1.0)] }
-    static var ink: Color { isDark ? Color(red:0.92,green:0.96,blue:1.0) : Color(red:0.07,green:0.11,blue:0.20) }
-    static var muted: Color { isDark ? Color(red:0.56,green:0.70,blue:0.80) : Color(red:0.36,green:0.45,blue:0.57) }
-    static var faint: Color { isDark ? Color(red:0.36,green:0.49,blue:0.58) : Color(red:0.55,green:0.63,blue:0.73) }
-    static let cyan = Color(red:0.05,green:0.65,blue:0.85)
-    static let blue = Color(red:0.15,green:0.42,blue:0.95)
-    static let ok = Color(red:0.05,green:0.65,blue:0.42)
+    static var bg: Color { isWeChat ? wxBg : style == "dark" ? Color(red:0.02,green:0.04,blue:0.08) : style == "lightblue" ? Color(red:0.90,green:0.95,blue:1.0) : .white }
+    static var bgGrad: [Color] { isWeChat ? [wxBg, wxBg] : style == "dark" ? [Color(red:0.02,green:0.05,blue:0.10),Color(red:0.01,green:0.02,blue:0.05)] : style == "lightblue" ? [Color(red:0.82,green:0.91,blue:1.0),Color(red:0.95,green:0.98,blue:1.0)] : [.white,Color(red:0.96,green:0.98,blue:1.0)] }
+    static var ink: Color { isWeChat ? Color(red:0.10,green:0.10,blue:0.10) : isDark ? Color(red:0.92,green:0.96,blue:1.0) : Color(red:0.07,green:0.11,blue:0.20) }
+    static var muted: Color { isWeChat ? Color(red:0.53,green:0.53,blue:0.53) : isDark ? Color(red:0.56,green:0.70,blue:0.80) : Color(red:0.36,green:0.45,blue:0.57) }
+    static var faint: Color { isWeChat ? Color(red:0.70,green:0.70,blue:0.70) : isDark ? Color(red:0.36,green:0.49,blue:0.58) : Color(red:0.55,green:0.63,blue:0.73) }
+    static var cyan: Color { isWeChat ? wxGreen : Color(red:0.05,green:0.65,blue:0.85) }
+    static var blue: Color { isWeChat ? wxGreen : Color(red:0.15,green:0.42,blue:0.95) }
+    static var ok: Color { isWeChat ? wxGreen : Color(red:0.05,green:0.65,blue:0.42) }
     static let warn = Color(red:0.85,green:0.55,blue:0.05)
     static let danger = Color(red:0.90,green:0.25,blue:0.35)
-    static var line: Color { isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09) }
-    static var card: [Color] { isDark ? [Color.white.opacity(0.10),Color.white.opacity(0.04)] : [.white.opacity(0.92),Color(red:0.97,green:0.99,blue:1.0).opacity(0.85)] }
-    static var field: Color { isDark ? Color.black.opacity(0.35) : Color(red:0.94,green:0.96,blue:0.99) }
-    static var chip: Color { isDark ? Color.white.opacity(0.10) : Color(red:0.92,green:0.95,blue:1.0) }
-    static var bubble: [Color] { isDark ? [Color.white.opacity(0.13),Color.white.opacity(0.05)] : [.white,Color(red:0.95,green:0.98,blue:1.0)] }
-    static var tabBg: [Color] { isDark ? [Color.white.opacity(0.14),Color.white.opacity(0.06)] : [.white.opacity(0.95),Color(red:0.94,green:0.97,blue:1.0).opacity(0.92)] }
-    static var shadow: Color { isDark ? .black.opacity(0.45) : .black.opacity(0.10) }
-    static let grad = LinearGradient(colors:[cyan,blue],startPoint:.topLeading,endPoint:.bottomTrailing)
+    static var line: Color { isWeChat ? Color.black.opacity(0.08) : isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.09) }
+    static var card: [Color] { isWeChat ? [.white, .white] : isDark ? [Color.white.opacity(0.10),Color.white.opacity(0.04)] : [.white.opacity(0.92),Color(red:0.97,green:0.99,blue:1.0).opacity(0.85)] }
+    static var field: Color { isWeChat ? .white : isDark ? Color.black.opacity(0.35) : Color(red:0.94,green:0.96,blue:0.99) }
+    static var chip: Color { isWeChat ? wxBar : isDark ? Color.white.opacity(0.10) : Color(red:0.92,green:0.95,blue:1.0) }
+    static var bubble: [Color] { isWeChat ? [.white, .white] : isDark ? [Color.white.opacity(0.13),Color.white.opacity(0.05)] : [.white,Color(red:0.95,green:0.98,blue:1.0)] }
+    static var tabBg: [Color] { isWeChat ? [wxBar, wxBar] : isDark ? [Color.white.opacity(0.14),Color.white.opacity(0.06)] : [.white.opacity(0.95),Color(red:0.94,green:0.97,blue:1.0).opacity(0.92)] }
+    static var shadow: Color { isWeChat ? .clear : isDark ? .black.opacity(0.45) : .black.opacity(0.10) }
+    static var grad: LinearGradient { LinearGradient(colors:[cyan,blue],startPoint:.topLeading,endPoint:.bottomTrailing) }
 }
 
 // Loose PNG artwork in bundle (Artwork/), cached; asset catalog would
@@ -65,8 +70,8 @@ struct GlassCard<Content: View>: View {
     var body: some View {
         content
             .background(LinearGradient(colors: Theme.card, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Theme.line, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.isWeChat ? 8 : 24))
+            .overlay(RoundedRectangle(cornerRadius: Theme.isWeChat ? 8 : 24).stroke(Theme.line, lineWidth: 1))
             .shadow(color: Theme.shadow, radius: 14, y: 5)
     }
 }
@@ -95,10 +100,10 @@ struct Orb: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * 0.42))
-        .overlay(RoundedRectangle(cornerRadius: size * 0.42)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.isWeChat ? size * 0.14 : size * 0.42))
+        .overlay(RoundedRectangle(cornerRadius: Theme.isWeChat ? size * 0.14 : size * 0.42)
             .stroke(busy ? Theme.cyan : Theme.line, lineWidth: busy ? 2 : 1))
-        .shadow(color: Theme.shadow, radius: 6, y: 3)
+        .shadow(color: Theme.isWeChat ? .clear : Theme.shadow, radius: 6, y: 3)
     }
 }
 
@@ -133,6 +138,7 @@ struct ChatTarget: Identifiable {
 
 struct RootView: View {
     @EnvironmentObject var store: RelayStore
+    @AppStorage("bgStyle") private var bgStyle = "white"
     @State private var tab = 0
     @State private var chatTarget: ChatTarget?
     @State private var hiddenApprovalId = ""
@@ -199,7 +205,22 @@ struct RootView: View {
         .fullScreenCover(item: $chatTarget) { t in ChatPage(account: t.account, sessionId: t.sessionId, title: t.title) }
     }
     private var header: some View {
-        HStack(alignment: .bottom, spacing: 12) {
+        if Theme.isWeChat {
+            return AnyView(ZStack {
+                Text(tabs[tab].0).font(.system(size: 17, weight: .semibold)).foregroundColor(Theme.ink)
+                HStack {
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Circle().fill(store.relayOK ? Theme.ok : Theme.warn).frame(width: 7, height: 7)
+                        Text(store.relayLabel).font(.system(size: 11)).lineLimit(1).foregroundColor(Theme.muted)
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 12)
+            .background(Theme.wxBg)
+            .overlay(alignment: .bottom) { Divider().background(Theme.line) })
+        }
+        return AnyView(HStack(alignment: .bottom, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(tabs[tab].0).font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.ink)
                 Text(tabs[tab].1).font(.system(size: 13)).foregroundColor(Theme.muted).lineLimit(1)
@@ -216,10 +237,27 @@ struct RootView: View {
             .background(Theme.chip)
             .clipShape(Capsule()).overlay(Capsule().stroke(Theme.line))
         }
-        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 10)
+        .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 10))
     }
     private var tabBar: some View {
-        GeometryReader { geo in
+        if Theme.isWeChat {
+            return AnyView(HStack(spacing: 0) {
+                ForEach(0..<tabs.count, id: \.self) { i in
+                    Button { withTransaction(Transaction(animation: nil)) { tab = i } } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: tabs[i].2).font(.system(size: 22))
+                            Text(tabs[i].0).font(.system(size: 10.5))
+                        }
+                        .foregroundColor(tab == i ? Theme.wxGreen : Color(red:0.53,green:0.53,blue:0.53))
+                        .frame(maxWidth: .infinity).frame(height: 52)
+                    }
+                }
+            }
+            .padding(.horizontal, 8).padding(.bottom, 8)
+            .background(Theme.wxBar)
+            .overlay(alignment: .top) { Divider().background(Theme.line) })
+        }
+        return AnyView(GeometryReader { geo in
             let w = (geo.size.width - 12) / CGFloat(tabs.count)
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.grad)
@@ -253,7 +291,7 @@ struct RootView: View {
         }
         .frame(height: 60)
         .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .padding(.bottom, 8))
     }
 }
 
@@ -410,32 +448,44 @@ struct Bubble: View {
     @EnvironmentObject var store: RelayStore
     var msg: Msg
     var account: RelayAccount?
+    var showName: Bool = true
     var onOption: ((String) -> Void)? = nil
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if msg.role == "user" { Spacer(minLength: 40) }
             if msg.role != "user" {
-                VStack(spacing: 4) {
-                    Orb(seed: seed, size: 42, busy: !msg.done,
+                if Theme.isWeChat {
+                    Orb(seed: seed, size: 40, busy: !msg.done,
                         imageData: account.flatMap { store.avatarCache[$0.id] })
-                    Text(account?.displayName ?? "").font(.system(size : 11))
-                        .foregroundColor(Theme.muted).lineLimit(1)
-                }.frame(width: 52)
+                } else {
+                    VStack(spacing: 4) {
+                        Orb(seed: seed, size: 42, busy: !msg.done,
+                            imageData: account.flatMap { store.avatarCache[$0.id] })
+                        Text(account?.displayName ?? "").font(.system(size : 11))
+                            .foregroundColor(Theme.muted).lineLimit(1)
+                    }.frame(width: 52)
+                }
             }
-            VStack(alignment: msg.role == "user" ? .trailing  : .leading, spacing: 8) {
+            VStack(alignment: msg.role == "user" ? .trailing  : .leading, spacing: Theme.isWeChat ? 4 : 8) {
+                if Theme.isWeChat && msg.role != "user" && showName {
+                    Text(account?.displayName ?? "").font(.system(size: 12))
+                        .foregroundColor(Color(red:0.62,green:0.62,blue:0.62)).lineLimit(1)
+                }
                 if !msg.text.isEmpty {
-                    Text(msg.text).font(.system(size: 15)).lineSpacing(4)
-                        .foregroundColor(msg.role == "user" ? .white  : Theme.ink)
-                        .padding(.horizontal, 15).padding(.vertical, 12)
-                        .background(msg.role == "user"
+                    Text(msg.text).font(.system(size: Theme.isWeChat ? 16 : 15)).lineSpacing(4)
+                        .foregroundColor(Theme.isWeChat ? Theme.ink : (msg.role == "user" ? .white : Theme.ink))
+                        .padding(.horizontal, Theme.isWeChat ? 12 : 15).padding(.vertical, Theme.isWeChat ? 9 : 12)
+                        .background(Theme.isWeChat
+                            ? AnyShapeStyle(msg.role == "user" ? Theme.wxOwnBubble : Color.white)
+                            : (msg.role == "user"
                             ? AnyShapeStyle(LinearGradient(colors : [Color(red: 0.06, green: 0.65, blue: 0.91),
                                                                     Color(red: 0.15, green: 0.39, blue: 0.92)],
                                                            startPoint: .topLeading, endPoint: .bottomTrailing))
-                            : AnyShapeStyle(LinearGradient(colors: Theme.bubble, startPoint: .topLeading, endPoint: .bottomTrailing)))
-                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                        .overlay(RoundedRectangle(cornerRadius: 22)
+                            : AnyShapeStyle(LinearGradient(colors: Theme.bubble, startPoint: .topLeading, endPoint: .bottomTrailing))))
+                        .clipShape(RoundedRectangle(cornerRadius: Theme.isWeChat ? 6 : 22))
+                        .overlay(RoundedRectangle(cornerRadius: Theme.isWeChat ? 6 : 22)
                             .stroke(msg.role == "user" ? Color.clear  : Theme.line))
-                        .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4)  : .clear, radius: 13, y: 5)
+                        .shadow(color: Theme.isWeChat ? .clear : (msg.role == "user" ? Theme.blue.opacity(0.4) : .clear), radius: 13, y: 5)
                 }
                 if msg.role != "user" && !msg.options.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -463,13 +513,17 @@ struct Bubble: View {
             }
             if msg.role != "user" { Spacer(minLength: 40) }
             if msg.role == "user" {
-                VStack(spacing: 4) {
-                    Orb(seed: 5, size: 42)
-                    Text("小木").font(.system(size: 11)).foregroundColor(Theme.muted)
-                }.frame(width: 52)
+                if Theme.isWeChat {
+                    Orb(seed: 5, size: 40)
+                } else {
+                    VStack(spacing: 4) {
+                        Orb(seed: 5, size: 42)
+                        Text("小木").font(.system(size: 11)).foregroundColor(Theme.muted)
+                    }.frame(width: 52)
+                }
             }
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, Theme.isWeChat ? 6 : 7)
     }
     private var seed: Int { store.accounts.firstIndex { $0.id == msg.accountKey } ?? 0 }
 }
@@ -491,6 +545,8 @@ struct MediaImage: View {
     @State private var full = false
     @State private var player: AVPlayer?
     @State private var decoded: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
     private var isVideo: Bool {
         let l = path.lowercased()
         return l.contains(".mp4") || l.contains(".mov") || l.contains(".m4v")
@@ -533,19 +589,36 @@ struct MediaImage: View {
                             Image(uiImage: ui).resizable().scaledToFit()
                         }.onTapGesture { full = false }
                     }
+            } else if failed {
+                Button { failed = false; attempt += 1 } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.badge.exclamationmark").font(.system(size: 22))
+                        Text("图片没加载出来，点我重试").font(.system(size: 13))
+                    }
+                    .foregroundColor(Theme.muted)
+                    .frame(width: 240, height: 160)
+                    .background(Theme.chip)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                }
             } else {
                 placeholder("图片加载中…")
             }
         }
-        .task {
+        .task(id: attempt) {
             if isVideo {
                 if player == nil, let item = store.mediaPlayerItem(accountKey: accountKey, path: path) {
                     player = AVPlayer(playerItem: item)
                 }
             } else {
-                await store.loadMedia(accountKey: accountKey, path: path)
                 if let d = store.mediaCache[accountKey + "|" + path] {
                     decoded = DecodedImageCache.image(data: d, key: accountKey + "|" + path)
+                }
+                if decoded == nil {
+                    let ok = await store.loadMedia(accountKey: accountKey, path: path)
+                    if let d = store.mediaCache[accountKey + "|" + path] {
+                        decoded = DecodedImageCache.image(data: d, key: accountKey + "|" + path)
+                    }
+                    if !ok && decoded == nil { failed = true }
                 }
             }
         }
@@ -568,8 +641,10 @@ struct Composer: View {
     var onSend: (Data?) -> Void
     @State private var pickerItem: PhotosPickerItem?
     @State private var imageData: Data?
+    @State private var voiceMode = false
     var body: some View {
-        HStack(spacing: 7) {
+        if Theme.isWeChat { return AnyView(wechatComposer) }
+        return AnyView(HStack(spacing: 7) {
             PhotosPicker(selection: $pickerItem, matching: .images) {
                 Image(systemName: imageData == nil ? "plus"  : "photo.fill")
                     .font(.system(size: 18, weight: .bold)).foregroundColor(.white)
@@ -600,6 +675,54 @@ struct Composer: View {
         .clipShape(RoundedRectangle(cornerRadius: 28))
         .overlay(RoundedRectangle(cornerRadius: 28).stroke(Theme.line))
         .shadow(color: Theme.shadow, radius: 14, y: 6)
+        .onChange(of: pickerItem) { _, item in
+            Task {
+                guard let item, let d = try? await item.loadTransferable(type : Data.self),
+                      let ui = UIImage(data: d) else { return }
+                imageData = ui.jpegData(compressionQuality: 0.82)
+            }
+        })
+    }
+    private var wechatComposer: some View {
+        HStack(spacing: 10) {
+            Button { voiceMode.toggle() } label: {
+                Image(systemName: voiceMode ? "keyboard" : "waveform.circle")
+                    .font(.system(size: 30, weight: .light)).foregroundColor(Color(red:0.25,green:0.25,blue:0.25))
+            }
+            if voiceMode {
+                Text("按住 说话").font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.ink)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line))
+            } else {
+                TextField(placeholder, text: $text, axis: .vertical)
+                    .lineLimit(1...4).font(.system(size: 16)).foregroundColor(Theme.ink)
+                    .padding(.horizontal, 10).padding(.vertical, 9)
+                    .background(Color.white).clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            Button { text += "🙂" } label: {
+                Image(systemName: "face.smiling").font(.system(size: 30, weight: .light))
+                    .foregroundColor(Color(red:0.25,green:0.25,blue:0.25))
+            }
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || imageData != nil {
+                Button {
+                    let img = imageData; imageData = nil; pickerItem = nil
+                    onSend(img)
+                } label: {
+                    Text("发送").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(Theme.wxGreen).clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            } else {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Image(systemName: "plus.circle").font(.system(size: 30, weight: .light))
+                        .foregroundColor(Color(red:0.25,green:0.25,blue:0.25))
+                }
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(Theme.wxBar)
+        .overlay(alignment: .top) { Divider().background(Theme.line) }
         .onChange(of: pickerItem) { _, item in
             Task {
                 guard let item, let d = try? await item.loadTransferable(type : Data.self),
@@ -653,6 +776,7 @@ struct ApprovalCardView: View {
 
 struct ChatPage: View {
     @EnvironmentObject var store: RelayStore
+    @AppStorage("bgStyle") private var bgStyle = "white"
     @Environment(\.dismiss) var dismiss
     var account: RelayAccount
     var sessionId: String? = nil
@@ -667,6 +791,29 @@ struct ChatPage: View {
         ZStack {
             BgView(name: "bg-chat")
             VStack(spacing: 0) {
+                if Theme.isWeChat {
+                    ZStack {
+                        VStack(spacing: 1) {
+                            Text(title.isEmpty ? account.displayName : RelayStore.chineseName(title, fallback: account.displayName))
+                                .font(.system(size: 17, weight: .semibold)).foregroundColor(Theme.ink).lineLimit(1)
+                            if store.replying.contains(account.id) {
+                                Text("对方正在输入…").font(.system(size: 11)).foregroundColor(Theme.muted)
+                            }
+                        }
+                        HStack {
+                            Button { dismiss() } label: {
+                                Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+                                    .foregroundColor(Theme.ink).frame(width: 36, height: 36)
+                            }
+                            Spacer()
+                            Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
+                                .foregroundColor(Theme.ink).frame(width: 36, height: 36)
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.top, 10).padding(.bottom, 10)
+                    .background(Theme.wxBg)
+                    .overlay(alignment: .bottom) { Divider().background(Theme.line) }
+                } else {
                 HStack(spacing: 12) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 17, weight: .bold))
@@ -686,6 +833,7 @@ struct ChatPage: View {
                     Spacer()
                 }
                 .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 8)
+                }
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 0) {
@@ -703,7 +851,7 @@ struct ChatPage: View {
                                 .padding(.vertical, 10)
                             }
                             ForEach(shownMessages) { m in
-                                Bubble(msg: m, account: account) { opt in
+                                Bubble(msg: m, account: account, showName: false) { opt in
                                     atBottom = true
                                     Task { await store.sendChat(account, text: opt, image: nil, sessionId: sessionId) }
                                 }.id(m.id)
@@ -735,7 +883,7 @@ struct ChatPage: View {
                     atBottom = true
                     Task { await store.sendChat(account, text: t, image: img, sessionId: sessionId) }
                 }
-                .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
+                .padding(.horizontal, Theme.isWeChat ? 0 : 14).padding(.bottom, Theme.isWeChat ? 0 : 8).padding(.top, Theme.isWeChat ? 0 : 4)
             }
             .ignoresSafeArea(.container, edges: .bottom)
         }
@@ -833,7 +981,7 @@ struct GroupPage: View {
                 text = ""; atBottom = true
                 Task { await store.sendGroup(text: t, mention: mention, image: img) }
             }
-            .padding(.horizontal, 14).padding(.bottom, 8).padding(.top, 4)
+            .padding(.horizontal, Theme.isWeChat ? 0 : 14).padding(.bottom, Theme.isWeChat ? 0 : 8).padding(.top, Theme.isWeChat ? 0 : 4)
         }
         .task { await store.loadGroupMessages(forceHistorySync: true) }
     }
@@ -1090,7 +1238,7 @@ struct MePage: View {
                                     Text("发布任务").font(.system(size: 14, weight: .semibold))
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 20).padding(.vertical, 11)
-                                        .background(Theme.grad).clipShape(Capsule())
+                                        .background(Theme.isWeChat ? AnyShapeStyle(Color(red:0.98,green:0.32,blue:0.32)) : AnyShapeStyle(Theme.grad)).clipShape(Capsule())
                                         .shadow(color: Theme.cyan.opacity(0.4), radius: 9, y: 3)
                                 }
                             }
@@ -1131,12 +1279,14 @@ struct MePage: View {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("外观主题").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.ink)
                             HStack(spacing: 10) {
-                                ForEach([("white", "纯白"), ("lightblue", "浅蓝"), ("dark", "深色青蓝")], id: \.0) { opt in
+                                ForEach([("white", "纯白"), ("lightblue", "浅蓝"), ("dark", "深色青蓝"), ("wechat", "微信")], id: \.0) { opt in
                                     Button { bgStyle = opt.0 } label: {
                                         VStack(spacing: 8) {
                                             RoundedRectangle(cornerRadius: 14)
                                                 .fill(opt.0 == "dark"
                                                     ? LinearGradient(colors: [Color(red:0.02,green:0.10,blue:0.20),Color(red:0.05,green:0.35,blue:0.55)], startPoint: .top, endPoint: .bottom)
+                                                    : opt.0 == "wechat"
+                                                    ? LinearGradient(colors: [Color(red:0.93,green:0.93,blue:0.93),Color(red:0.58,green:0.93,blue:0.41)], startPoint: .top, endPoint: .bottom)
                                                     : opt.0 == "lightblue"
                                                     ? LinearGradient(colors: [Color(red:0.82,green:0.91,blue:1.0),.white], startPoint: .top, endPoint: .bottom)
                                                     : LinearGradient(colors: [.white,Color(red:0.95,green:0.97,blue:1.0)], startPoint: .top, endPoint: .bottom))
@@ -1161,7 +1311,7 @@ struct MePage: View {
                         }.padding(15)
                     }
                 }
-                Text("叠号Muse 2.2.4")
+                Text("叠号Muse 2.2.8")
                     .font(.system(size: 12)).foregroundColor(Theme.faint)
                     .frame(maxWidth: .infinity).padding(.top, 18)
             }
