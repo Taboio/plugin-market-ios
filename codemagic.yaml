@@ -1,0 +1,30 @@
+workflows:
+  muse-accounts-unsigned:
+    name: MuseAccounts unsigned IPA + simulator
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: 16.4
+    scripts:
+      - name: Install XcodeGen
+        script: brew install xcodegen
+      - name: Generate icon and project
+        script: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 muse-accounts/scripts/make_icon.py
+          cd muse-accounts && xcodegen generate
+      - name: Build unsigned IPA
+        script: |
+          xcodebuild -project muse-accounts/MuseAccounts.xcodeproj -scheme MuseAccounts -sdk iphoneos -destination 'generic/platform=iOS' -configuration Release CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO -archivePath muse-accounts/build/MuseAccounts.xcarchive archive
+          mkdir -p Payload
+          cp -R muse-accounts/build/MuseAccounts.xcarchive/Products/Applications/MuseAccounts.app Payload/
+          zip -qr MuseAccounts-unsigned.ipa Payload
+          rm -rf Payload
+      - name: Build simulator app
+        script: |
+          xcodebuild -project muse-accounts/MuseAccounts.xcodeproj -scheme MuseAccounts -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -configuration Debug -derivedDataPath muse-accounts/build-sim CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build
+          APP=$(find muse-accounts/build-sim/Build/Products -maxdepth 2 -name 'MuseAccounts.app' | head -1)
+          ditto -c -k --keepParent "$APP" MuseAccounts-simulator.app.zip
+    artifacts:
+      - MuseAccounts-unsigned.ipa
+      - MuseAccounts-simulator.app.zip
