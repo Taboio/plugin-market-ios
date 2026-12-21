@@ -203,23 +203,23 @@ struct MainTabs: View {
                 tabItem(2, "person", "账号")
                 tabItem(3, "sun.max", "我的")
             }
-            .padding(.horizontal, 8).padding(.vertical, 4)
+            .padding(.horizontal, 8).padding(.vertical, 2)
             .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.5), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
+            .overlay(Capsule().stroke(.white.opacity(0.25), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.08), radius: 12, y: 4)
             .padding(.horizontal, 16)
-            .padding(.bottom, 2)
+            .padding(.bottom, 1)
         }
         .background(wxGray.ignoresSafeArea())
     }
     func tabItem(_ i: Int, _ icon: String, _ label: String) -> some View {
         Button { tab = i; if i == 1 { openConv = nil } } label: {
-            VStack(spacing: 2) {
-                Image(systemName: tab == i ? icon + ".fill" : icon).font(.system(size: 20))
+            VStack(spacing: 1) {
+                Image(systemName: tab == i ? icon + ".fill" : icon).font(.system(size: 18))
                 Text(label).font(.caption2)
             }
-            .foregroundStyle(tab == i ? wxBtn : .secondary)
-            .frame(maxWidth: .infinity).padding(.vertical, 4)
+            .foregroundStyle(tab == i ? wxBtn : Color.gray)
+            .frame(maxWidth: .infinity).padding(.vertical, 2)
             .background(tab == i ? Color.white.opacity(0.65) : .clear, in: Capsule())
         }
     }
@@ -256,12 +256,12 @@ struct MessageList: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(c.title).font(.body).foregroundStyle(Color.black)
                                     Text(c.last.map { "\($0.sender)：\($0.text.isEmpty ? "[图片]" : $0.text)" } ?? "暂无消息")
-                                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                        .font(.subheadline).foregroundStyle(Color.gray).lineLimit(1)
                                 }
                                 Spacer()
                                 if let t = c.last?.created_at {
                                     Text(Date(timeIntervalSince1970: t), format: .dateTime.hour().minute())
-                                        .font(.caption).foregroundStyle(.secondary)
+                                        .font(.caption).foregroundStyle(Color.gray)
                                 }
                             }.padding(.horizontal, 16).padding(.vertical, 10).background(.white)
                         }
@@ -269,7 +269,7 @@ struct MessageList: View {
                     }
                 }
             }.background(wxGray)
-        }.padding(.bottom, 64)
+        }.padding(.bottom, 52)
     }
 }
 
@@ -313,16 +313,16 @@ struct ChatView: View {
                 }.padding(.vertical, 6)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                Image(systemName: "mic.circle").font(.system(size: 30)).foregroundStyle(.secondary)
+                Image(systemName: "mic.circle").font(.system(size: 30)).foregroundStyle(Color.gray)
                 TextField(conv == "group" ? "发消息，输入 @ 可以选人" : "发消息", text: $draft, axis: .vertical)
                     .lineLimit(1...4)
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(.white, in: RoundedRectangle(cornerRadius: 8))
                     .onChange(of: draft) { _, v in showMention = v.hasSuffix("@") }
-                Image(systemName: "face.smiling").font(.system(size: 28)).foregroundStyle(.secondary)
+                Image(systemName: "face.smiling").font(.system(size: 28)).foregroundStyle(Color.gray)
                 if draft.trimmingCharacters(in: .whitespaces).isEmpty {
                     PhotosPicker(selection: $photo, matching: .images) {
-                        Image(systemName: "plus.circle").font(.system(size: 30)).foregroundStyle(.secondary)
+                        Image(systemName: "plus.circle").font(.system(size: 30)).foregroundStyle(Color.gray)
                     }
                 } else {
                     Button("发送") {
@@ -335,10 +335,9 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Color(red: 0.965, green: 0.965, blue: 0.965))
-            .overlay(Divider(), alignment: .top)
+            .background(wxGray)
         }
-        .padding(.bottom, 60)
+        .padding(.bottom, 48)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task {
@@ -407,7 +406,7 @@ struct AccountView: View {
                                         .font(.caption).foregroundStyle(Color.gray)
                                     Text(m.online ? "在线" : "离线")
                                         .font(.subheadline)
-                                        .foregroundStyle(m.online ? wxBtn : .secondary)
+                                        .foregroundStyle(m.online ? wxBtn : Color.gray)
                                 }
                                 Spacer()
                                 Circle().fill(m.online ? wxBtn : Color.gray.opacity(0.4))
@@ -419,7 +418,7 @@ struct AccountView: View {
                 }
             }.background(wxGray)
         }
-        .padding(.bottom, 64)
+        .padding(.bottom, 52)
         .task { await store.refreshAll() }
     }
 }
@@ -447,6 +446,6 @@ struct MeView: View {
                 Text("退出登录").frame(maxWidth: .infinity).padding(.vertical, 14)
             }.background(.white).padding(.top, 12)
             Spacer()
-        }.padding(.bottom, 64).background(wxGray)
+        }.padding(.bottom, 52).background(wxGray)
     }
 }
