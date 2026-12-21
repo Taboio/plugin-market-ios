@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   build-simulator:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,7 +55,7 @@ jobs:
             -configuration Debug \
             -derivedDataPath muse-accounts/build/DerivedData \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_REQUIRED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             build
 
       - name: Verify simulator .app
