@@ -12,6 +12,7 @@ struct Member: Identifiable, Decodable {
     let last_active: Double?
     let tokens: Int?          // Muse 词元，服务器同步后才有
     let tokens_label: String? // 服务器给的词元说明，如「剩余 12万」
+}
 
 struct Message: Identifiable, Decodable, Equatable {
     let id: Int
