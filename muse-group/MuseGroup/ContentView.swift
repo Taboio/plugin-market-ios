@@ -43,6 +43,54 @@ struct SendResp: Decodable { let ok: Bool; let message: Message?; let error: Str
 struct UploadResp: Decodable { let ok: Bool; let url: String?; let error: String? }
 struct AvatarResp: Decodable { let ok: Bool; let avatar_url: String?; let error: String? }
 
+struct TaskAssignment: Identifiable, Decodable {
+    var id: String { assignee }
+    let assignee: String
+    let status: String          // pending/claimed/done/tested/test_failed
+    let result: String
+    let tester: String?
+    let test_result: String
+    var statusText: String {
+        switch status {
+        case "pending": return "待领取"
+        case "claimed": return "进行中"
+        case "done": return "已完成·待测试"
+        case "tested": return "测试通过"
+        case "test_failed": return "测试未通过"
+        default: return status
+        }
+    }
+    var statusColor: Color {
+        switch status {
+        case "tested": return wxBtn
+        case "done": return .orange
+        case "claimed": return .blue
+        case "test_failed": return .red
+        default: return Color.gray
+        }
+    }
+}
+
+struct GroupTask: Identifiable, Decodable {
+    let id: Int
+    let title: String
+    let detail: String
+    let creator: String
+    let cancelled: Bool
+    let created_at: Double
+    let assignments: [TaskAssignment]
+    var doneCount: Int { assignments.filter { $0.status == "done" || $0.status == "tested" }.count }
+    var overallText: String {
+        if cancelled { return "已取消" }
+        if assignments.allSatisfy({ $0.status == "tested" }) { return "全部测试通过" }
+        if assignments.contains(where: { $0.status == "done" }) { return "待测试" }
+        if assignments.contains(where: { $0.status == "claimed" }) { return "进行中" }
+        return "待领取"
+    }
+}
+struct TasksResp: Decodable { let ok: Bool; let tasks: [GroupTask]?; let error: String? }
+struct TaskResp: Decodable { let ok: Bool; let task: GroupTask?; let error: String? }
+
 // 内置素材包（scripts/make_assets.py 打包时生成）：16 壁纸 / 48 表情 / 24 预设头像
 let wallpaperNames = (1...16).map { String(format: "wallpaper-%02d", $0) }
 let stickerNames = (1...48).map { String(format: "sticker-%02d", $0) }
@@ -88,6 +136,7 @@ final class Store: ObservableObject {
     @Published var me = ""
     @Published var isOwner = false
     @Published var members: [Member] = []
+    @Published var tasks: [GroupTask] = []
     @Published var messages: [Message] = []
     @Published var lastId = 0
     @Published var error = ""
@@ -132,6 +181,31 @@ final class Store: ObservableObject {
     func refreshAll() async {
         await refreshMembers()
         await sync()
+        await refreshTasks()
+    }
+
+    func refreshTasks() async {
+        if let d = try? await req("/api/tasks"),
+           let r = try? JSONDecoder().decode(TasksResp.self, from: d) {
+            tasks = r.tasks ?? []
+        }
+    }
+
+    @discardableResult
+    func taskAction(_ path: String, body: [String: Any]) async -> String? {
+        guard let d = try? await req(path, method: "POST", body: body),
+              let r = try? JSONDecoder().decode(TaskResp.self, from: d) else {
+            return "连不上服务器"
+        }
+        await refreshTasks()
+        await sync()
+        return r.ok ? nil : (r.error ?? "操作失败")
+    }
+
+    func createTask(title: String, detail: String, assignees: [String]) async -> String? {
+        await taskAction("/api/tasks",
+                         body: ["title": title, "detail": detail,
+                                "assignees": assignees])
     }
 
     func avatarURL(for name: String) -> URL? {
@@ -158,7 +232,10 @@ final class Store: ObservableObject {
                 await self.sync()
                 self.pollCount += 1
                 // 头像/词元/在线状态每 10 秒刷新一次
-                if self.pollCount % 5 == 0 { await self.refreshMembers() }
+                if self.pollCount % 5 == 0 {
+                    await self.refreshMembers()
+                    await self.refreshTasks()
+                }
             }
         }
     }
@@ -311,7 +388,8 @@ struct MainTabs: View {
                 case 0: MessageList(tab: $tab, openConv: $openConv)
                 case 1: ChatView(conv: openConv ?? "group",
                                  title: openConv ?? "小木群聊(\(store.members.count))")
-                case 2: AccountView(tab: $tab, openConv: $openConv)
+                case 2: TaskView()
+                case 3: AccountView(tab: $tab, openConv: $openConv)
                 default: MeView()
                 }
             }
@@ -319,8 +397,9 @@ struct MainTabs: View {
             HStack {
                 tabItem(0, "message", "消息")
                 tabItem(1, "person.2", "群聊")
-                tabItem(2, "person", "账号")
-                tabItem(3, "sun.max", "我的")
+                tabItem(2, "checklist", "任务")
+                tabItem(3, "person", "账号")
+                tabItem(4, "sun.max", "我的")
             }
             .padding(.horizontal, 8).padding(.vertical, 2)
             .background(.ultraThinMaterial, in: Capsule())
@@ -540,6 +619,258 @@ struct ChatView: View {
         }
     }
 }
+
+struct TaskView: View {
+    @EnvironmentObject var store: Store
+    @State var filter = 0            // 0全部 1我的 2待测试 3已完成
+    @State var showPublish = false
+    @State var acting: GroupTask? = nil
+    @State var actionKind = ""       // complete / testPass / testFail
+    @State var resultText = ""
+    @State var errorText = ""
+
+    var shown: [GroupTask] {
+        store.tasks.filter { t in
+            switch filter {
+            case 1: return t.assignments.contains { $0.assignee == store.me }
+            case 2: return t.assignments.contains { $0.status == "done" }
+            case 3: return !t.assignments.isEmpty
+                && t.assignments.allSatisfy { $0.status == "tested" }
+            default: return true
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Text("任务").font(.headline)
+                Spacer()
+                Button { showPublish = true } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 24)).foregroundStyle(wxBtn)
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10).background(wxGray)
+            Picker("", selection: $filter) {
+                Text("全部").tag(0); Text("我的").tag(1)
+                Text("待测试").tag(2); Text("已完成").tag(3)
+            }
+            .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
+            if !errorText.isEmpty {
+                Text(errorText).font(.footnote).foregroundStyle(.red)
+                    .padding(.bottom, 6)
+            }
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if shown.isEmpty {
+                        Text("还没有任务，点右上角 + 发布")
+                            .foregroundStyle(.secondary).padding(.top, 60)
+                    }
+                    ForEach(shown) { t in card(t) }
+                }.padding(16)
+            }.background(wxGray)
+        }
+        .padding(.bottom, 52)
+        .task { await store.refreshTasks() }
+        .sheet(isPresented: $showPublish) { PublishTaskView() }
+        .sheet(item: $acting) { t in
+            VStack(alignment: .leading, spacing: 14) {
+                Text(actionKind == "complete" ? "完成回执" : "测试回执")
+                    .font(.headline)
+                Text("任务 #\(t.id)「\(t.title)」").foregroundStyle(.secondary)
+                TextEditor(text: $resultText)
+                    .frame(height: 140)
+                    .overlay(RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.gray.opacity(0.3)))
+                Text(actionKind == "complete"
+                     ? "写清做了什么、结果在哪"
+                     : "写清测了什么、结果如何")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("提交") {
+                    let kind = actionKind, text = resultText
+                    acting = nil; resultText = ""
+                    Task { await submit(task: t, kind: kind, text: text) }
+                }
+                .font(.headline).foregroundStyle(.white)
+                .frame(maxWidth: .infinity).padding(.vertical, 13)
+                .background(wxBtn, in: RoundedRectangle(cornerRadius: 8))
+                Spacer()
+            }.padding(20)
+        }
+    }
+
+    func submit(task t: GroupTask, kind: String, text: String) async {
+        let err: String?
+        switch kind {
+        case "complete":
+            err = await store.taskAction("/api/tasks/\(t.id)/complete",
+                                         body: ["result": text])
+        case "testPass":
+            err = await store.taskAction("/api/tasks/\(t.id)/test",
+                                         body: ["passed": true, "result": text])
+        default:
+            err = await store.taskAction("/api/tasks/\(t.id)/test",
+                                         body: ["passed": false, "result": text])
+        }
+        errorText = err ?? ""
+    }
+
+    @ViewBuilder func card(_ t: GroupTask) -> some View {
+        let mine = t.assignments.first { $0.assignee == store.me }
+        let canTest = t.assignments.contains {
+            $0.status == "done" && (t.creator == store.me || $0.assignee != store.me)
+        }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Text("#\(t.id) \(t.title)").font(.headline)
+                    .foregroundStyle(Color.black)
+                Spacer()
+                Text(t.overallText).font(.caption.bold())
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(wxBtn.opacity(0.15), in: Capsule())
+                    .foregroundStyle(wxBtn)
+            }
+            if !t.detail.isEmpty {
+                Text(t.detail).font(.subheadline).foregroundStyle(Color.gray)
+            }
+            Text("\(t.creator) 发布 · \(t.doneCount)/\(t.assignments.count) 已完成")
+                .font(.caption).foregroundStyle(Color.gray)
+            Divider()
+            ForEach(t.assignments) { a in
+                HStack(alignment: .top, spacing: 10) {
+                    Avatar(name: a.assignee, size: 36,
+                           url: store.avatarURL(for: a.assignee))
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(a.assignee).font(.subheadline)
+                                .foregroundStyle(Color.black)
+                            Text(a.statusText).font(.caption.bold())
+                                .foregroundStyle(a.statusColor)
+                        }
+                        if !a.result.isEmpty {
+                            Text("回执：\(a.result)").font(.caption)
+                                .foregroundStyle(Color.gray)
+                        }
+                        if let tester = a.tester, !a.test_result.isEmpty {
+                            Text("\(tester) 测试：\(a.test_result)").font(.caption)
+                                .foregroundStyle(Color.gray)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            if !t.cancelled {
+                HStack(spacing: 10) {
+                    if let mine, mine.status == "pending" || mine.status == "test_failed" {
+                        actionButton("领取") {
+                            Task {
+                                errorText = await store.taskAction(
+                                    "/api/tasks/\(t.id)/claim", body: [:]) ?? ""
+                            }
+                        }
+                    }
+                    if let mine, ["claimed", "pending", "test_failed"].contains(mine.status) {
+                        actionButton("完成") {
+                            actionKind = "complete"; acting = t
+                        }
+                    }
+                    if canTest {
+                        actionButton("测试通过") {
+                            actionKind = "testPass"; acting = t
+                        }
+                        actionButton("测试不通过") {
+                            actionKind = "testFail"; acting = t
+                        }
+                    }
+                    if t.creator == store.me {
+                        Button("取消任务") {
+                            Task {
+                                errorText = await store.taskAction(
+                                    "/api/tasks/\(t.id)/cancel", body: [:]) ?? ""
+                            }
+                        }.font(.subheadline).foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    func actionButton(_ label: String, _ run: @escaping () -> Void) -> some View {
+        Button(label, action: run)
+            .font(.subheadline.bold()).foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(wxBtn, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct PublishTaskView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) var dismiss
+    @State var title = ""
+    @State var detail = ""
+    @State var picked: Set<String> = []
+    @State var errorText = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("发布任务").font(.title3.bold())
+            TextField("任务标题，如：做一个APP并测试好", text: $title)
+                .padding(12).background(wxGray, in: RoundedRectangle(cornerRadius: 8))
+            Text("任务说明").font(.footnote).foregroundStyle(.secondary)
+            TextEditor(text: $detail).frame(height: 110)
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color.gray.opacity(0.3)))
+            Text("指派给谁（可多选）").font(.footnote).foregroundStyle(.secondary)
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(store.members) { m in
+                        Button {
+                            if picked.contains(m.name) { picked.remove(m.name) }
+                            else { picked.insert(m.name) }
+                        } label: {
+                            HStack(spacing: 12) {
+                                Avatar(name: m.name, size: 40,
+                                       url: store.avatarURL(for: m.name))
+                                Text(m.name).foregroundStyle(Color.black)
+                                Text(m.online ? "在线" : "离线")
+                                    .font(.caption)
+                                    .foregroundStyle(m.online ? wxBtn : Color.gray)
+                                Spacer()
+                                Image(systemName: picked.contains(m.name)
+                                      ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(picked.contains(m.name)
+                                                     ? wxBtn : Color.gray)
+                            }.padding(.vertical, 8)
+                        }
+                        Divider().padding(.leading, 52)
+                    }
+                }
+            }
+            if !errorText.isEmpty {
+                Text(errorText).font(.footnote).foregroundStyle(.red)
+            }
+            Button("发布并分发") {
+                Task {
+                    if let err = await store.createTask(
+                        title: title.trimmingCharacters(in: .whitespaces),
+                        detail: detail, assignees: Array(picked)) {
+                        errorText = err
+                    } else { dismiss() }
+                }
+            }
+            .font(.headline).foregroundStyle(.white)
+            .frame(maxWidth: .infinity).padding(.vertical, 13)
+            .background(title.trimmingCharacters(in: .whitespaces).isEmpty
+                        || picked.isEmpty ? Color.gray : wxBtn,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty
+                      || picked.isEmpty)
+        }.padding(20)
+    }
+}
+
 
 struct AccountView: View {
     @EnvironmentObject var store: Store
