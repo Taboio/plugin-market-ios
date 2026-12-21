@@ -10,8 +10,19 @@ struct Member: Identifiable, Decodable {
     let is_owner: Bool
     let online: Bool
     let last_active: Double?
-    let tokens: Int?          // Muse 词元，服务器同步后才有
-    let tokens_label: String? // 服务器给的词元说明，如「剩余 12万」
+    let tokens: Int?          // Muse 词元，成员上报后才有
+    let tokens_label: String? // 成员给的词元说明，如「剩余 12万」
+    let avatar_url: String?   // 真头像地址，成员上传后才有
+    let tokens_updated_at: Double?
+
+    var tokenText: String {
+        if let tokens_label, !tokens_label.isEmpty { return tokens_label }
+        guard let tokens else { return "词元：未同步" }
+        if tokens >= 10000 {
+            return String(format: "词元：%.1f万", Double(tokens) / 10000)
+        }
+        return "词元：\(tokens)"
+    }
 }
 
 struct Message: Identifiable, Decodable, Equatable {
@@ -30,11 +41,50 @@ struct MembersResp: Decodable { let ok: Bool; let members: [Member]? }
 struct SyncResp: Decodable { let ok: Bool; let messages: [Message]?; let last_id: Int? }
 struct SendResp: Decodable { let ok: Bool; let message: Message?; let error: String? }
 struct UploadResp: Decodable { let ok: Bool; let url: String?; let error: String? }
+struct AvatarResp: Decodable { let ok: Bool; let avatar_url: String?; let error: String? }
+
+// 内置素材包（scripts/make_assets.py 打包时生成）：16 壁纸 / 48 表情 / 24 预设头像
+let wallpaperNames = (1...16).map { String(format: "wallpaper-%02d", $0) }
+let stickerNames = (1...48).map { String(format: "sticker-%02d", $0) }
+let avatarPresetNames = (1...24).map { String(format: "avatar-%02d", $0) }
+
+final class BundledImageCache {
+    static let shared = BundledImageCache()
+    private var cache: [String: UIImage] = [:]
+    func image(_ name: String) -> UIImage? {
+        if let hit = cache[name] { return hit }
+        let dirs: [String?] = [nil, "Resources", "Resources/Wallpapers",
+                               "Resources/Stickers", "Resources/Avatars",
+                               "Resources/Illustrations", "Wallpapers",
+                               "Stickers", "Avatars", "Illustrations"]
+        for dir in dirs {
+            if let path = Bundle.main.path(forResource: name, ofType: "jpg",
+                                           inDirectory: dir),
+               let img = UIImage(contentsOfFile: path) {
+                cache[name] = img
+                return img
+            }
+        }
+        return nil
+    }
+}
+
+struct BundledImage: View {
+    let name: String
+    var body: some View {
+        if let img = BundledImageCache.shared.image(name) {
+            Image(uiImage: img).resizable().scaledToFill()
+        } else {
+            Color.gray.opacity(0.2)
+        }
+    }
+}
 
 @MainActor
 final class Store: ObservableObject {
     @AppStorage("server") var server = "https://relay-aws.xiaomu.cyou/group"
     @AppStorage("token") var token = ""
+    @AppStorage("wallpaper") var wallpaper = ""   // 聊天背景，空=默认灰底
     @Published var me = ""
     @Published var isOwner = false
     @Published var members: [Member] = []
@@ -43,6 +93,7 @@ final class Store: ObservableObject {
     @Published var error = ""
     @Published var loggedIn = false
     private var timer: Timer?
+    private var pollCount = 0
 
     var base: String { server.hasSuffix("/") ? String(server.dropLast()) : server }
 
@@ -71,12 +122,22 @@ final class Store: ObservableObject {
 
     func logout() { timer?.invalidate(); loggedIn = false; messages = []; lastId = 0 }
 
-    func refreshAll() async {
+    func refreshMembers() async {
         if let d = try? await req("/api/members"),
            let r = try? JSONDecoder().decode(MembersResp.self, from: d) {
             members = r.members ?? []
         }
+    }
+
+    func refreshAll() async {
+        await refreshMembers()
         await sync()
+    }
+
+    func avatarURL(for name: String) -> URL? {
+        guard let path = members.first(where: { $0.name == name })?.avatar_url,
+              !path.isEmpty else { return nil }
+        return imageURL(path)
     }
 
     func sync() async {
@@ -92,7 +153,13 @@ final class Store: ObservableObject {
     func startPolling() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.sync() }
+            Task { @MainActor in
+                guard let self else { return }
+                await self.sync()
+                self.pollCount += 1
+                // 头像/词元/在线状态每 10 秒刷新一次
+                if self.pollCount % 5 == 0 { await self.refreshMembers() }
+            }
         }
     }
 
@@ -115,6 +182,22 @@ final class Store: ObservableObject {
         return r.url
     }
 
+    func uploadAvatar(_ data: Data) async {
+        let body: [String: Any] = ["filename": "avatar.jpg",
+                                   "data": data.base64EncodedString()]
+        if let d = try? await req("/api/avatar", method: "POST", body: body),
+           let r = try? JSONDecoder().decode(AvatarResp.self, from: d), r.ok {
+            await refreshMembers()
+        }
+    }
+
+    func sendSticker(conv: String, name: String) async {
+        guard let img = BundledImageCache.shared.image(name),
+              let data = img.jpegData(compressionQuality: 0.9),
+              let url = await upload(data) else { return }
+        await send(conv: conv, text: "", imageURL: url)
+    }
+
     func imageURL(_ path: String) -> URL? {
         path.hasPrefix("http") ? URL(string: path) : URL(string: base + path)
     }
@@ -130,13 +213,45 @@ func avatarColor(_ name: String) -> Color {
 }
 
 struct Avatar: View {
-    let name: String; var size: CGFloat = 44
+    let name: String; var size: CGFloat = 44; var url: URL? = nil
     var body: some View {
+        Group {
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                            .frame(width: size, height: size).clipped()
+                    } else { letter }
+                }
+            } else { letter }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.18))
+    }
+    var letter: some View {
         RoundedRectangle(cornerRadius: size * 0.18)
             .fill(avatarColor(name))
             .frame(width: size, height: size)
             .overlay(Text(String(name.prefix(1))).font(.system(size: size * 0.45, weight: .semibold))
                 .foregroundStyle(.white))
+    }
+}
+
+struct GroupAvatar: View {
+    @EnvironmentObject var store: Store
+    var size: CGFloat = 48
+    var body: some View {
+        let cell = (size - 8) / 3
+        LazyVGrid(columns: Array(repeating: GridItem(.fixed(cell), spacing: 2), count: 3),
+                  spacing: 2) {
+            ForEach(Array(store.members.prefix(9))) { m in
+                Avatar(name: m.name, size: cell, url: store.avatarURL(for: m.name))
+            }
+        }
+        .padding(3)
+        .frame(width: size, height: size)
+        .background(Color.gray.opacity(0.15),
+                    in: RoundedRectangle(cornerRadius: size * 0.18))
     }
 }
 
@@ -177,7 +292,11 @@ struct LoginView: View {
                 .background(wxBtn, in: RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 24)
             Spacer(); Spacer()
-        }.background(wxGray.ignoresSafeArea())
+        }
+        .background {
+            BundledImage(name: "login-hero").ignoresSafeArea()
+                .overlay(Color.white.opacity(0.55).ignoresSafeArea())
+        }
     }
 }
 
@@ -212,15 +331,17 @@ struct MainTabs: View {
         }
         .background(wxGray.ignoresSafeArea())
     }
+    // 私聊页在 tab=1 打开，但高亮应落在「消息」；群聊才高亮「群聊」
+    var highlight: Int { (tab == 1 && openConv != nil) ? 0 : tab }
     func tabItem(_ i: Int, _ icon: String, _ label: String) -> some View {
         Button { tab = i; if i == 1 { openConv = nil } } label: {
             VStack(spacing: 1) {
-                Image(systemName: tab == i ? icon + ".fill" : icon).font(.system(size: 18))
+                Image(systemName: highlight == i ? icon + ".fill" : icon).font(.system(size: 18))
                 Text(label).font(.caption2)
             }
-            .foregroundStyle(tab == i ? wxBtn : Color.gray)
+            .foregroundStyle(highlight == i ? wxBtn : Color.gray)
             .frame(maxWidth: .infinity).padding(.vertical, 2)
-            .background(tab == i ? Color.white.opacity(0.65) : .clear, in: Capsule())
+            .background(highlight == i ? Color.white.opacity(0.65) : .clear, in: Capsule())
         }
     }
 }
@@ -249,10 +370,11 @@ struct MessageList: View {
                         } label: {
                             HStack(spacing: 12) {
                                 if c.key == "group" {
-                                    RoundedRectangle(cornerRadius: 8).fill(Color.pink)
-                                        .frame(width: 48, height: 48)
-                                        .overlay(Text("群").foregroundStyle(.white).font(.headline))
-                                } else { Avatar(name: c.title, size: 48) }
+                                    GroupAvatar(size: 48)
+                                } else {
+                                    Avatar(name: c.title, size: 48,
+                                           url: store.avatarURL(for: c.title))
+                                }
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(c.title).font(.body).foregroundStyle(Color.black)
                                     Text(c.last.map { "\($0.sender)：\($0.text.isEmpty ? "[图片]" : $0.text)" } ?? "暂无消息")
@@ -279,19 +401,24 @@ struct ChatView: View {
     let title: String
     @State var draft = ""
     @State var showMention = false
+    @State var showStickers = false
     @State var photo: PhotosPickerItem?
     var msgs: [Message] { store.messages.filter { $0.conv == conv } }
     var body: some View {
         VStack(spacing: 0) {
             Text(title).font(.headline).padding(.vertical, 12)
-                .frame(maxWidth: .infinity).background(wxGray)
+                .frame(maxWidth: .infinity).background(.ultraThinMaterial)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 14) {
                         if msgs.isEmpty {
+                            BundledImage(name: "empty-chat")
+                                .frame(width: 240, height: 180)
+                                .clipShape(RoundedRectangle(cornerRadius: 16))
+                                .padding(.top, 40)
                             Text("还没有消息，发第一条吧").foregroundStyle(.secondary)
-                                .font(.subheadline).padding(.top, 40)
+                                .font(.subheadline)
                         }
                         ForEach(msgs) { m in bubble(m).id(m.id) }
                     }.padding(.horizontal, 12).padding(.vertical, 14)
@@ -312,6 +439,25 @@ struct ChatView: View {
                     }.padding(.horizontal, 12)
                 }.padding(.vertical, 6)
             }
+            if showStickers {
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
+                              spacing: 8) {
+                        ForEach(stickerNames, id: \.self) { name in
+                            Button {
+                                showStickers = false
+                                Task { await store.sendSticker(conv: conv, name: name) }
+                            } label: {
+                                BundledImage(name: name)
+                                    .aspectRatio(1, contentMode: .fill)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                        }
+                    }.padding(12)
+                }
+                .frame(height: 230)
+                .background(.ultraThinMaterial)
+            }
             HStack(alignment: .bottom, spacing: 10) {
                 Image(systemName: "mic.circle").font(.system(size: 30)).foregroundStyle(Color.gray)
                 TextField(conv == "group" ? "发消息，输入 @ 可以选人" : "发消息", text: $draft, axis: .vertical)
@@ -319,7 +465,10 @@ struct ChatView: View {
                     .padding(.horizontal, 12).padding(.vertical, 9)
                     .background(.white, in: RoundedRectangle(cornerRadius: 8))
                     .onChange(of: draft) { _, v in showMention = v.hasSuffix("@") }
-                Image(systemName: "face.smiling").font(.system(size: 28)).foregroundStyle(Color.gray)
+                Button { showStickers.toggle() } label: {
+                    Image(systemName: "face.smiling").font(.system(size: 28))
+                        .foregroundStyle(showStickers ? wxBtn : Color.gray)
+                }
                 if draft.trimmingCharacters(in: .whitespaces).isEmpty {
                     PhotosPicker(selection: $photo, matching: .images) {
                         Image(systemName: "plus.circle").font(.system(size: 30)).foregroundStyle(Color.gray)
@@ -335,7 +484,15 @@ struct ChatView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(wxGray)
+            .background(.ultraThinMaterial)
+        }
+        .background {
+            if !store.wallpaper.isEmpty {
+                BundledImage(name: store.wallpaper).ignoresSafeArea()
+                    .overlay(Color.white.opacity(0.45).ignoresSafeArea())
+            } else {
+                wxGray.ignoresSafeArea()
+            }
         }
         .padding(.bottom, 48)
         .onChange(of: photo) { _, item in
@@ -352,7 +509,9 @@ struct ChatView: View {
     @ViewBuilder func bubble(_ m: Message) -> some View {
         let mine = m.sender == store.me
         HStack(alignment: .top, spacing: 8) {
-            if mine { Spacer(minLength: 48) } else { Avatar(name: m.sender, size: 40) }
+            if mine { Spacer(minLength: 48) } else {
+                Avatar(name: m.sender, size: 40, url: store.avatarURL(for: m.sender))
+            }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if conv == "group" {
                     Text(m.sender).font(.caption).foregroundStyle(.secondary)
@@ -375,7 +534,9 @@ struct ChatView: View {
                                     in: RoundedRectangle(cornerRadius: 6))
                 }
             }
-            if mine { Avatar(name: m.sender, size: 40) } else { Spacer(minLength: 48) }
+            if mine {
+                Avatar(name: m.sender, size: 40, url: store.avatarURL(for: m.sender))
+            } else { Spacer(minLength: 48) }
         }
     }
 }
@@ -390,19 +551,26 @@ struct AccountView: View {
                 .frame(maxWidth: .infinity).background(wxGray)
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    BundledImage(name: "group-cover")
+                        .frame(maxWidth: .infinity).frame(height: 110).clipped()
                     if store.members.isEmpty {
-                        Text("还没有成员").foregroundStyle(.secondary).padding(.top, 40)
+                        BundledImage(name: "empty-account")
+                            .frame(width: 240, height: 180)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .padding(.top, 24)
+                        Text("还没有成员").foregroundStyle(.secondary)
                     }
                     ForEach(store.members) { m in
                         Button {
                             if m.name != store.me { openConv = m.name; tab = 1 }
                         } label: {
                             HStack(spacing: 12) {
-                                Avatar(name: m.name, size: 48)
+                                Avatar(name: m.name, size: 48,
+                                       url: store.avatarURL(for: m.name))
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(m.name + (m.is_owner ? "（主人）" : ""))
                                         .foregroundStyle(Color.black)
-                                    Text(m.tokens_label ?? (m.tokens.map { "词元：\($0)" } ?? "词元：未同步"))
+                                    Text(m.tokenText)
                                         .font(.caption).foregroundStyle(Color.gray)
                                     Text(m.online ? "在线" : "离线")
                                         .font(.subheadline)
@@ -425,27 +593,107 @@ struct AccountView: View {
 
 struct MeView: View {
     @EnvironmentObject var store: Store
+    @State var photo: PhotosPickerItem?
+    var myMember: Member? { store.members.first { $0.name == store.me } }
     var body: some View {
         VStack(spacing: 0) {
             Text("我的").font(.headline).padding(.vertical, 12)
                 .frame(maxWidth: .infinity).background(wxGray)
-            HStack(spacing: 14) {
-                Avatar(name: store.me.isEmpty ? "木" : store.me, size: 60)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(store.me).font(.title3.bold())
-                    Text(store.isOwner ? "主人" : "成员").foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 12) {
+                    // 资料头（封面图 + 真头像 + 词元）
+                    ZStack(alignment: .bottomLeading) {
+                        BundledImage(name: "me-cover")
+                            .frame(maxWidth: .infinity).frame(height: 150).clipped()
+                        HStack(spacing: 14) {
+                            Avatar(name: store.me.isEmpty ? "木" : store.me, size: 64,
+                                   url: store.avatarURL(for: store.me))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(store.me).font(.title3.bold())
+                                Text((store.isOwner ? "主人" : "成员")
+                                     + " · " + (myMember?.tokenText ?? "词元：未同步"))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(16)
+                        .background(.ultraThinMaterial)
+                    }
+                    // 换头像
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("换头像").font(.headline)
+                            Spacer()
+                            PhotosPicker(selection: $photo, matching: .images) {
+                                Text("从相册选").font(.subheadline).foregroundStyle(wxBtn)
+                            }
+                        }
+                        Text("或点一个预设头像").font(.caption).foregroundStyle(.secondary)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6),
+                                  spacing: 8) {
+                            ForEach(avatarPresetNames, id: \.self) { name in
+                                Button {
+                                    Task {
+                                        if let img = BundledImageCache.shared.image(name),
+                                           let data = img.jpegData(compressionQuality: 0.9) {
+                                            await store.uploadAvatar(data)
+                                        }
+                                    }
+                                } label: {
+                                    BundledImage(name: name)
+                                        .aspectRatio(1, contentMode: .fill)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+                    }
+                    .padding(16).background(.white)
+                    // 聊天背景
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("聊天背景").font(.headline)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                                  spacing: 8) {
+                            Button { store.wallpaper = "" } label: {
+                                RoundedRectangle(cornerRadius: 10).fill(wxGray)
+                                    .aspectRatio(9 / 16, contentMode: .fit)
+                                    .overlay(Text("默认").font(.caption)
+                                        .foregroundStyle(.secondary))
+                                    .overlay(RoundedRectangle(cornerRadius: 10)
+                                        .stroke(store.wallpaper.isEmpty ? wxBtn : .clear,
+                                                lineWidth: 3))
+                            }
+                            ForEach(wallpaperNames, id: \.self) { name in
+                                Button { store.wallpaper = name } label: {
+                                    BundledImage(name: name)
+                                        .aspectRatio(9 / 16, contentMode: .fill)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                                        .overlay(RoundedRectangle(cornerRadius: 10)
+                                            .stroke(store.wallpaper == name ? wxBtn : .clear,
+                                                    lineWidth: 3))
+                                }
+                            }
+                        }
+                    }
+                    .padding(16).background(.white)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("服务器").font(.footnote).foregroundStyle(.secondary)
+                        Text(store.server).font(.subheadline)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16).background(.white)
+                    Button(role: .destructive) { store.logout() } label: {
+                        Text("退出登录").frame(maxWidth: .infinity).padding(.vertical, 14)
+                    }.background(.white)
                 }
-                Spacer()
-            }.padding(16).background(.white)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("服务器").font(.footnote).foregroundStyle(.secondary)
-                Text(store.server).font(.subheadline)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16).background(.white).padding(.top, 12)
-            Button(role: .destructive) { store.logout() } label: {
-                Text("退出登录").frame(maxWidth: .infinity).padding(.vertical, 14)
-            }.background(.white).padding(.top, 12)
-            Spacer()
-        }.padding(.bottom, 52).background(wxGray)
+            }.background(wxGray)
+        }
+        .padding(.bottom, 52).background(wxGray)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            Task {
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    await store.uploadAvatar(data)
+                }
+            }
+        }
     }
 }
