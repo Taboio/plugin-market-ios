@@ -128,6 +128,22 @@ struct BundledImage: View {
     }
 }
 
+// 固定高度横幅图：容器定高 + 裁剪，图片再大也只占这一格，不挡字不压列表
+struct BannerImage: View {
+    let name: String
+    var height: CGFloat = 120
+    var corner: CGFloat = 0
+    var body: some View {
+        Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .overlay { BundledImage(name: name) }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: corner))
+            .allowsHitTesting(false)
+    }
+}
+
 @MainActor
 final class Store: ObservableObject {
     @AppStorage("server") var server = "https://relay-aws.xiaomu.cyou/group"
@@ -142,7 +158,7 @@ final class Store: ObservableObject {
     @Published var error = ""
     @Published var loggedIn = false
     private var timer: Timer?
-    private var pollCount = 0
+    private var streamTask: Task<Void, Never>?
 
     var base: String { server.hasSuffix("/") ? String(server.dropLast()) : server }
 
@@ -165,11 +181,60 @@ final class Store: ObservableObject {
             guard me.ok, let name = me.name else { error = me.error ?? "令牌不对"; return }
             self.me = name; isOwner = me.is_owner ?? false; loggedIn = true
             await refreshAll()
-            startPolling()
+            startStream()   // 秒回长连接为主
+            startPolling()  // 轮询兜底
         } catch { self.error = "连不上服务器，检查地址和网络" }
     }
 
-    func logout() { timer?.invalidate(); loggedIn = false; messages = []; lastId = 0 }
+    func logout() {
+        timer?.invalidate()
+        streamTask?.cancel(); streamTask = nil
+        loggedIn = false; messages = []; lastId = 0
+    }
+
+    // SSE 长连接：新消息服务器立刻推过来，断线自动重连（带最后 id 补发）
+    func startStream() {
+        streamTask?.cancel()
+        streamTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, self.loggedIn else { return }
+                do {
+                    var r = URLRequest(url: URL(string: self.base
+                        + "/api/stream?since=\(self.lastId)")!)
+                    r.setValue(self.token, forHTTPHeaderField: "X-Token")
+                    r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                    r.timeoutInterval = 3600
+                    let (bytes, resp) = try await URLSession.shared.bytes(for: r)
+                    guard (resp as? HTTPURLResponse)?.statusCode == 200 else {
+                        throw URLError(.badServerResponse)
+                    }
+                    for try await line in bytes.lines {
+                        if Task.isCancelled { return }
+                        guard line.hasPrefix("data:") else { continue }
+                        let payload = line.dropFirst(5)
+                            .trimmingCharacters(in: .whitespaces)
+                        guard let data = payload.data(using: .utf8),
+                              let m = try? JSONDecoder().decode(Message.self,
+                                                                 from: data)
+                        else { continue }  // ready 事件等非消息 payload 跳过
+                        self.ingest(m)
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                }
+                // 断线等 2 秒重连；期间消息靠重连补发 + 轮询兜底
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    func ingest(_ m: Message) {
+        if !messages.contains(where: { $0.id == m.id }) {
+            messages.append(m)
+            messages.sort { $0.id < $1.id }
+        }
+        lastId = max(lastId, m.id)
+    }
 
     func refreshMembers() async {
         if let d = try? await req("/api/members"),
@@ -224,18 +289,16 @@ final class Store: ObservableObject {
         if let l = r.last_id { lastId = max(lastId, l) }
     }
 
+    // 轮询兜底：消息主要靠长连接推，这里每 10 秒对一次账，
+    // 顺带刷新头像/词元/在线/任务。长连接断了也能在 10 秒内补上。
     func startPolling() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 await self.sync()
-                self.pollCount += 1
-                // 头像/词元/在线状态每 10 秒刷新一次
-                if self.pollCount % 5 == 0 {
-                    await self.refreshMembers()
-                    await self.refreshTasks()
-                }
+                await self.refreshMembers()
+                await self.refreshTasks()
             }
         }
     }
@@ -346,34 +409,42 @@ struct ContentView: View {
 struct LoginView: View {
     @EnvironmentObject var store: Store
     var body: some View {
-        VStack(spacing: 18) {
-            Spacer()
-            Image(systemName: "bubble.left.and.bubble.right.fill")
-                .font(.system(size: 56)).foregroundStyle(wxBtn)
-            Text("叠号群聊").font(.title.bold())
-            Text("填服务器地址和你的令牌就能进群。\n主人填主人令牌，成员填自己的成员令牌。")
-                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("服务器地址").font(.footnote).foregroundStyle(.secondary)
-                TextField("https://…", text: $store.server)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 8))
-                Text("令牌").font(.footnote).foregroundStyle(.secondary).padding(.top, 8)
-                SecureField("粘贴令牌", text: $store.token)
-                    .padding(12).background(.white, in: RoundedRectangle(cornerRadius: 8))
-            }.padding(.horizontal, 24)
-            if !store.error.isEmpty { Text(store.error).foregroundStyle(.red).font(.footnote) }
-            Button("进入群聊") { Task { await store.login() } }
-                .font(.headline).foregroundStyle(.white)
-                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                .background(wxBtn, in: RoundedRectangle(cornerRadius: 8))
-                .padding(.horizontal, 24)
-            Spacer(); Spacer()
+        ScrollView {
+            VStack(spacing: 18) {
+                BannerImage(name: "login-hero", height: 190, corner: 18)
+                    .padding(.top, 24)
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 44)).foregroundStyle(wxBtn)
+                Text("叠号群聊").font(.title.bold()).foregroundStyle(Color.black)
+                Text("填服务器地址和你的令牌就能进群。\n主人填主人令牌，成员填自己的成员令牌。")
+                    .font(.subheadline).foregroundStyle(Color.gray)
+                    .multilineTextAlignment(.center)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("服务器地址").font(.footnote).foregroundStyle(Color.gray)
+                    TextField("https://…", text: $store.server)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .padding(12)
+                        .background(wxGray, in: RoundedRectangle(cornerRadius: 8))
+                    Text("令牌").font(.footnote).foregroundStyle(Color.gray)
+                        .padding(.top, 8)
+                    SecureField("粘贴令牌", text: $store.token)
+                        .padding(12)
+                        .background(wxGray, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .padding(16)
+                .background(.white, in: RoundedRectangle(cornerRadius: 16))
+                if !store.error.isEmpty {
+                    Text(store.error).foregroundStyle(.red).font(.footnote)
+                }
+                Button("进入群聊") { Task { await store.login() } }
+                    .font(.headline).foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    .background(wxBtn, in: RoundedRectangle(cornerRadius: 10))
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 32)
         }
-        .background {
-            BundledImage(name: "login-hero").ignoresSafeArea()
-                .overlay(Color.white.opacity(0.55).ignoresSafeArea())
-        }
+        .background(wxGray.ignoresSafeArea())
     }
 }
 
@@ -383,23 +454,35 @@ struct MainTabs: View {
     @State var openConv: String? = nil
     var body: some View {
         ZStack(alignment: .bottom) {
-            Group {
-                switch tab {
-                case 0: MessageList(tab: $tab, openConv: $openConv)
-                case 1: ChatView(conv: openConv ?? "group",
-                                 title: openConv ?? "小木群聊(\(store.members.count))")
-                case 2: TaskView()
-                case 3: AccountView(tab: $tab, openConv: $openConv)
-                default: MeView()
-                }
+            // 五页常驻不销毁，切页只改透明度：不重建、不重拉头像、不跳滚动位置
+            ZStack {
+                MessageList(tab: $tab, openConv: $openConv)
+                    .opacity(tab == 0 ? 1 : 0)
+                    .allowsHitTesting(tab == 0)
+                ChatView(conv: openConv ?? "group",
+                         title: openConv ?? "小木群聊(\(store.members.count))")
+                    .opacity(tab == 1 ? 1 : 0)
+                    .allowsHitTesting(tab == 1)
+                TaskView()
+                    .opacity(tab == 2 ? 1 : 0)
+                    .allowsHitTesting(tab == 2)
+                AccountView(tab: $tab, openConv: $openConv)
+                    .opacity(tab == 3 ? 1 : 0)
+                    .allowsHitTesting(tab == 3)
+                MeView()
+                    .opacity(tab == 4 ? 1 : 0)
+                    .allowsHitTesting(tab == 4)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transaction { $0.animation = nil }
             HStack {
-                tabItem(0, "message", "消息")
-                tabItem(1, "person.2", "群聊")
-                tabItem(2, "checklist", "任务")
-                tabItem(3, "person", "账号")
-                tabItem(4, "sun.max", "我的")
+                tabItem(0, "message", "message.fill", "消息")
+                tabItem(1, "person.2", "person.2.fill", "群聊")
+                // checklist 没有 .fill 版本（旧写法选中时图标空白），
+                // 任务用 checkmark.square / .fill，选中未选中都看得清
+                tabItem(2, "checkmark.square", "checkmark.square.fill", "任务")
+                tabItem(3, "person", "person.fill", "账号")
+                tabItem(4, "sun.max", "sun.max.fill", "我的")
             }
             .padding(.horizontal, 8).padding(.vertical, 2)
             .background(.ultraThinMaterial, in: Capsule())
@@ -412,11 +495,14 @@ struct MainTabs: View {
     }
     // 私聊页在 tab=1 打开，但高亮应落在「消息」；群聊才高亮「群聊」
     var highlight: Int { (tab == 1 && openConv != nil) ? 0 : tab }
-    func tabItem(_ i: Int, _ icon: String, _ label: String) -> some View {
+    func tabItem(_ i: Int, _ icon: String, _ filledIcon: String,
+                 _ label: String) -> some View {
         Button { tab = i; if i == 1 { openConv = nil } } label: {
             VStack(spacing: 1) {
-                Image(systemName: highlight == i ? icon + ".fill" : icon).font(.system(size: 18))
+                Image(systemName: highlight == i ? filledIcon : icon)
+                    .font(.system(size: 20, weight: .semibold))
                 Text(label).font(.caption2)
+                    .fontWeight(highlight == i ? .semibold : .regular)
             }
             .foregroundStyle(highlight == i ? wxBtn : Color.gray)
             .frame(maxWidth: .infinity).padding(.vertical, 2)
@@ -503,7 +589,10 @@ struct ChatView: View {
                     }.padding(.horizontal, 12).padding(.vertical, 14)
                 }
                 .onChange(of: msgs.count) { _, _ in
-                    if let last = msgs.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                    if let last = msgs.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+                .onChange(of: conv) { _, _ in
+                    if let last = msgs.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
                 .onAppear { if let last = msgs.last { proxy.scrollTo(last.id, anchor: .bottom) } }
             }
@@ -882,8 +971,7 @@ struct AccountView: View {
                 .frame(maxWidth: .infinity).background(wxGray)
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    BundledImage(name: "group-cover")
-                        .frame(maxWidth: .infinity).frame(height: 110).clipped()
+                    BannerImage(name: "group-cover", height: 84)
                     if store.members.isEmpty {
                         BundledImage(name: "empty-account")
                             .frame(width: 240, height: 180)
@@ -932,24 +1020,27 @@ struct MeView: View {
                 .frame(maxWidth: .infinity).background(wxGray)
             ScrollView {
                 VStack(spacing: 12) {
-                    // 资料头（封面图 + 真头像 + 词元）
-                    ZStack(alignment: .bottomLeading) {
-                        BundledImage(name: "me-cover")
-                            .frame(maxWidth: .infinity).frame(height: 150).clipped()
+                    // 资料卡：封面定高在卡内，头像名字在封面下方白底行，不叠压
+                    VStack(spacing: 0) {
+                        BannerImage(name: "me-cover", height: 110)
                         HStack(spacing: 14) {
-                            Avatar(name: store.me.isEmpty ? "木" : store.me, size: 64,
+                            Avatar(name: store.me.isEmpty ? "木" : store.me, size: 56,
                                    url: store.avatarURL(for: store.me))
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(store.me).font(.title3.bold())
+                                    .foregroundStyle(Color.black)
                                 Text((store.isOwner ? "主人" : "成员")
                                      + " · " + (myMember?.tokenText ?? "词元：未同步"))
-                                    .font(.subheadline).foregroundStyle(.secondary)
+                                    .font(.subheadline).foregroundStyle(Color.gray)
                             }
                             Spacer()
                         }
                         .padding(16)
-                        .background(.ultraThinMaterial)
                     }
+                    .background(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .padding(.horizontal, 12)
+                    .padding(.top, 12)
                     // 换头像
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
