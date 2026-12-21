@@ -406,14 +406,14 @@ chatHasMore[listKey] = obj.arr("messages").count >= limit
 var msgs: [Msg] = []
 var occurrence: [String: Int] = [:]
 for m in obj.arr("messages") {
-let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty { continue}
+let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty && Self.optionLabels(m).isEmpty { continue}
 let seedBase = listKey + "|" + m.str("role") + "|" + Self.normalizeText(text)
 + "|" + mediaPaths(m).map { ($0 as NSString).lastPathComponent }.joined(separator: ",")
 let occ = occurrence[seedBase, default: 0]; occurrence[seedBase] = occ + 1
 msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(seedBase + "|\(occ)") : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: text, accountKey: a.id, sessionId: sid,
-mediaPaths: mediaPaths(m), seq: msgs.count))
+mediaPaths: mediaPaths(m), options: Self.optionLabels(m), seq: msgs.count))
 }
 let cleaned = dedupMsgs(msgs, contentWindow: 0)
 // 历史还没收录的本地消息（刚发的/流式中）保留，避免闪没和跳动
@@ -483,6 +483,14 @@ let head = t.trimmingCharacters(in: .whitespacesAndNewlines)
 if head.hasPrefix("下面这份记忆是我的多个") || head.hasPrefix("群聊里上一条回复") { return "" }
 return t
 }
+static func optionLabels(_ m: [String: Any]) -> [String] {
+let raw = m["options"] as? [Any] ?? []
+var seen = Set<String>(); var out: [String] = []
+for s in raw.compactMap({ ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }) where !s.isEmpty {
+if seen.insert(s).inserted { out.append(s) }
+}
+return out
+}
 static func normalizeText(_ raw: String) -> String {
 var t = stripInjectedText(raw)
 t = t.replacingOccurrences(of: "\\[\\[hatch_widget:[^\\]]+\\]\\]", with: "", options: .regularExpression)
@@ -532,19 +540,21 @@ m.mediaPaths = m.mediaPaths.filter { p in
 guard let prev = seenMedia[m.accountKey + "|" + (p as NSString).lastPathComponent] else { return true }
 return abs(prev.timeIntervalSince(m.time)) > 600
 }
-if m.text.isEmpty && m.mediaPaths.isEmpty { continue }
+if m.text.isEmpty && m.mediaPaths.isEmpty && m.options.isEmpty { continue }
 if seenIds.contains(m.id) {
 if let i = out.firstIndex(where: { $0.id == m.id }) {
 for p in m.mediaPaths where !out[i].mediaPaths.contains(p) { out[i].mediaPaths.append(p) }
+if out[i].options.isEmpty { out[i].options = m.options }
 }
 continue
 }
 let key = m.text.isEmpty
-? m.role + "|" + m.accountKey + "|media|" + m.mediaPaths.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",")
+? m.role + "|" + m.accountKey + "|media|" + m.mediaPaths.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",") + "|opts|" + m.options.joined(separator: ",")
 : m.role + "|" + m.accountKey + "|" + m.text
 if let i = keptByKey[key] {
 let adjacent = i == out.count - 1
 if adjacent || (contentWindow > 0 && abs(out[i].time.timeIntervalSince(m.time)) < contentWindow) {
+if out[i].options.isEmpty { out[i].options = m.options }
 for p in m.mediaPaths where !out[i].mediaPaths.contains(p) {
 out[i].mediaPaths.append(p)
 seenMedia[m.accountKey + "|" + (p as NSString).lastPathComponent] = m.time
@@ -690,7 +700,7 @@ msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(ep + "|" + gid + "|" 
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"), accountKey: key,
 sessionId: m.str("session_id"), mediaPaths: mediaPaths(m),
-time: ts, seq: seqCounter))
+options: Self.optionLabels(m), time: ts, seq: seqCounter))
 }
 }
 var learned = false
@@ -794,6 +804,7 @@ role: m.str("role").isEmpty ? "assistant" : m.str("role"),
 text: m.str("text"),
 accountKey: aid.isEmpty ? "" : resolveKey(ep.key, aid),
 sessionId: m.str("session_id"), mediaPaths: mediaPaths(m),
+options: Self.optionLabels(m),
 time: rawTs > 1e11 ? Date(timeIntervalSince1970: rawTs / 1000) : Date(timeIntervalSince1970: rawTs),
 seq: i))
 }
@@ -1101,19 +1112,45 @@ private func finishStream(accountKey: String, sessionId: String, groupId: String
 let text = Self.normalizeText(payload.str("text"))
 let mid = payload.str("message_id")
 // 去重：同一 message_id 或同账号同文只收一次
-let mediaBases = mediaPaths(payload).map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",")
-let fingerprint = "\(accountKey)|\(sessionId)|\(text)|\(mediaBases)"
+let media = mediaPaths(payload)
+let opts = Self.optionLabels(payload)
+let mediaBases = media.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",")
+let fingerprint = "\(accountKey)|\(sessionId)|\(text)|\(mediaBases)|\(opts.joined(separator: ","))"
 let key = accountKey + "|" + sessionId + "|" + groupId
 let streamId = streamMsgId[key]
 streamMsgId[key] = nil
 streamLastChunk[key] = nil
 if isGroupEvent(groupId) { pendingGroupAccounts.remove(accountKey) }
 if seenFinal.contains(fingerprint) || (!mid.isEmpty && seenFinal.contains("mid|" + mid)) {
-// 重复 final：去掉流式占位，不再追加
+// 重复 final：去掉流式占位；后到的选项按钮/图片并进已有消息，不吞
 if isGroupEvent(groupId) {
 if let streamId { groupMessages.removeAll { $0.id == streamId}}
-} else if let streamId {
-chatMessages[chatListKey(accountKey: accountKey, sessionId: sessionId)]?.removeAll { $0.id == streamId}
+if !opts.isEmpty || !media.isEmpty {
+if let i = groupMessages.lastIndex(where: { (!mid.isEmpty && $0.id == mid) || ($0.accountKey == accountKey && $0.text == text) }) {
+if !opts.isEmpty { groupMessages[i].options = opts }
+groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
+} else if !opts.isEmpty {
+groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
+role: "assistant", text: text, accountKey: accountKey,
+sessionId: sessionId, mediaPaths: media, options: opts))
+}
+groupMessages = dedupMsgs(groupMessages)
+}
+} else {
+let lk = chatListKey(accountKey: accountKey, sessionId: sessionId)
+if let streamId { chatMessages[lk]?.removeAll { $0.id == streamId} }
+if !opts.isEmpty || !media.isEmpty {
+var list = chatMessages[lk] ?? []
+if let i = list.lastIndex(where: { (!mid.isEmpty && $0.id == mid) || ($0.accountKey == accountKey && $0.text == text) }) {
+if !opts.isEmpty { list[i].options = opts }
+list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
+} else if !opts.isEmpty {
+list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
+role: "assistant", text: text, accountKey: accountKey,
+sessionId: sessionId, mediaPaths: media, options: opts))
+}
+chatMessages[lk] = dedupMsgs(list)
+}
 }
 return
 }
@@ -1121,17 +1158,17 @@ seenFinal.insert(fingerprint)
 if !mid.isEmpty { seenFinal.insert("mid|" + mid) }
 if seenFinal.count > 600 { seenFinal.removeAll() }
 streamRaw[key] = nil
-let media = mediaPaths(payload)
 if isGroupEvent(groupId) {
 if let streamId, let i = groupMessages.firstIndex(where: { $0.id == streamId}) {
 if !text.isEmpty { groupMessages[i].text = text}
 groupMessages[i].done = true
 if !mid.isEmpty { groupMessages[i].id = mid }
 groupMessages[i].mediaPaths = Array(Set(groupMessages[i].mediaPaths + media))
-} else if !text.isEmpty || !media.isEmpty {
+if !opts.isEmpty { groupMessages[i].options = opts }
+} else if !text.isEmpty || !media.isEmpty || !opts.isEmpty {
 groupMessages.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
-sessionId: sessionId, mediaPaths: media))
+sessionId: sessionId, mediaPaths: media, options: opts))
 }
 groupMessages = dedupMsgs(groupMessages)
 } else {
@@ -1142,10 +1179,11 @@ if !text.isEmpty { list[i].text = text}
 list[i].done = true
 if !mid.isEmpty { list[i].id = mid }
 list[i].mediaPaths = Array(Set(list[i].mediaPaths + media))
-} else if !text.isEmpty || !media.isEmpty {
+if !opts.isEmpty { list[i].options = opts }
+} else if !text.isEmpty || !media.isEmpty || !opts.isEmpty {
 list.append(Msg(id: mid.isEmpty ? UUID().uuidString : mid,
 role: "assistant", text: text, accountKey: accountKey,
-sessionId: sessionId, mediaPaths: media))
+sessionId: sessionId, mediaPaths: media, options: opts))
 }
 chatMessages[lk] = dedupMsgs(list)
 }

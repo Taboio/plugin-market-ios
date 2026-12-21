@@ -73,6 +73,7 @@ struct Msg: Identifiable, Equatable {
     var accountKey: String  // 归属账号（群聊）
     var sessionId: String
     var mediaPaths: [String] = []
+    var options: [String] = [] // 选项按钮（create_options）
     var time: Date = Date()
     var done: Bool = true
     var seq: Int = 0 // 同时间戳时的稳定排序键（服务端返回顺序）

@@ -5,7 +5,7 @@ import UIKit
 import AVKit
 import AVFoundation
 
-// UI 照二版预览（深色青蓝液态玻璃）：五栏、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
+// UI 照二版预览（深色青蓝液态玻璃）：四栏（消息/群聊/账号/我的，空间页已删）、Tab 贴最底、输入框紧贴 Tab 上方 8pt。
 enum Theme {
     static var style: String { UserDefaults.standard.string(forKey: "bgStyle") ?? "white" }
     static var isDark: Bool { style == "dark" }
@@ -140,7 +140,6 @@ struct RootView: View {
         ("消息", "全部账号的消息都在这里", "bubble.left.fill", "bg-msg"),
         ("群聊", "多号同时回复，点成员可单 @", "person.2.fill", "bg-group"),
         ("账号", "想叠几个叠几个，不限量", "person.fill", "bg-accounts"),
-        ("空间", "空间和旁聊都能在这里删", "square.grid.2x2.fill", "bg-spaces"),
         ("我的", "记忆融合不限号", "gearshape.fill", "bg-me"),
     ]
     var body: some View {
@@ -155,7 +154,6 @@ struct RootView: View {
                     case 0: MessagesPage(chatTarget: $chatTarget)
                     case 1: GroupPage()
                     case 2: AccountsPage()
-                    case 3: SpacesPage(chatTarget: $chatTarget)
                     default: MePage()
                     }
                 }
@@ -222,7 +220,7 @@ struct RootView: View {
     }
     private var tabBar: some View {
         GeometryReader { geo in
-            let w = (geo.size.width - 12) / 5
+            let w = (geo.size.width - 12) / CGFloat(tabs.count)
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.grad)
                     .frame(width: w, height: 52)
@@ -230,7 +228,7 @@ struct RootView: View {
                     .offset(x: 6 + w * CGFloat(tab))
                     .animation(.spring(response: 0.38, dampingFraction: 0.72), value: tab)
                 HStack(spacing: 0) {
-                    ForEach(0..<5, id: \.self) { i in
+                    ForEach(0..<tabs.count, id: \.self) { i in
                         Button { withTransaction(Transaction(animation: nil)) { tab = i } } label: {
                             VStack(spacing: 2) {
                                 Image(systemName: tabs[i].2).font(.system(size: 21))
@@ -412,6 +410,7 @@ struct Bubble: View {
     @EnvironmentObject var store: RelayStore
     var msg: Msg
     var account: RelayAccount?
+    var onOption: ((String) -> Void)? = nil
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if msg.role == "user" { Spacer(minLength: 40) }
@@ -437,6 +436,21 @@ struct Bubble: View {
                         .overlay(RoundedRectangle(cornerRadius: 22)
                             .stroke(msg.role == "user" ? Color.clear  : Theme.line))
                         .shadow(color: msg.role == "user" ? Theme.blue.opacity(0.4)  : .clear, radius: 13, y: 5)
+                }
+                if msg.role != "user" && !msg.options.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(msg.options, id: \.self) { opt in
+                            Button { onOption?(opt) } label: {
+                                Text(opt).font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(Theme.cyan)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 15).padding(.vertical, 12)
+                                    .background(Theme.chip)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                                    .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.line))
+                            }
+                        }
+                    }
                 }
                 ForEach(msg.mediaPaths, id: \.self) { path in
                     MediaImage(accountKey: msg.accountKey, path: path)
@@ -689,7 +703,10 @@ struct ChatPage: View {
                                 .padding(.vertical, 10)
                             }
                             ForEach(shownMessages) { m in
-                                Bubble(msg: m, account: account).id(m.id)
+                                Bubble(msg: m, account: account) { opt in
+                                    atBottom = true
+                                    Task { await store.sendChat(account, text: opt, image: nil, sessionId: sessionId) }
+                                }.id(m.id)
                             }
                             ForEach(store.approvals.filter { $0.accountKey == account.id }) { c in
                                 ApprovalCardView(card: c)
@@ -787,7 +804,10 @@ struct GroupPage: View {
                             .padding(.vertical, 10)
                         }
                         ForEach(shownMessages) { m in
-                            Bubble(msg: m, account: store.accounts.first { $0.id == m.accountKey })
+                            Bubble(msg: m, account: store.accounts.first { $0.id == m.accountKey }) { opt in
+                                atBottom = true
+                                Task { await store.sendGroup(text: opt, mention: mention, image: nil) }
+                            }
                                 .id(m.id)
                         }
                         ForEach(store.approvals) { c in ApprovalCardView(card: c) }
@@ -957,175 +977,6 @@ struct AddAccountView: View {
             .background(Theme.field)
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(Theme.line))
-    }
-}
-
-struct SpacesPage: View {
-    @EnvironmentObject var store: RelayStore
-    @Binding var chatTarget: ChatTarget?
-    @State private var selectedSpace: SpaceItem?
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                GlassCard {
-                    VStack(spacing: 0) {
-                        if store.spaces.isEmpty { emptyRow("暂无空间，建好的空间会出现在这里") }
-                        ForEach(Array(store.spaces.enumerated()), id: \.element.id) { i, s in
-                            if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 78) }
-                            HStack(spacing: 13) {
-                              Button { selectedSpace = s } label: {
-                                HStack(spacing: 13) {
-                                ZStack {
-                                    LinearGradient(colors: [Theme.cyan.opacity(0.35), Theme.blue.opacity(0.25)],
-                                                   startPoint: .topLeading, endPoint: .bottomTrailing)
-                                    Image(systemName: "square.grid.2x2")
-                                        .font(.system(size: 22))
-                                        .foregroundColor(Color(red: 0.65, green: 0.95, blue: 0.99))
-                                }
-                                .frame(width: 50, height: 50)
-                                .clipShape(RoundedRectangle(cornerRadius: 17))
-                                .overlay(RoundedRectangle(cornerRadius: 17).stroke(Theme.line))
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(s.name.isEmpty ? "空间"  : s.name)
-                                        .font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.ink)
-                                    if !s.desc.isEmpty {
-                                        Text(s.desc).font(.system(size: 13)).foregroundColor(Theme.muted)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(Theme.faint)
-                                }.contentShape(Rectangle())
-                              }
-                                deleteBtn { Task { await store.deleteSpace(s) } }
-                            }.padding(14)
-                        }
-                    }
-                }
-                sectionTitle("旁聊")
-                GlassCard {
-                    VStack(spacing: 0) {
-                        let sides = store.sessions.filter { !$0.isPrimary }
-                        if sides.isEmpty { emptyRow("旁聊都删完了") }
-                        ForEach(Array(sides.enumerated()), id: \.element.id) { i, s in
-                            if i > 0 { Divider().background(Theme.line.opacity(0.5)).padding(.leading, 70) }
-                            HStack(spacing: 13) {
-                                Button {
-                                    store.markRead(s)
-                                    if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
-                                        chatTarget = ChatTarget(account: a, sessionId: s.sessionId, title: s.title)
-                                    }
-                                } label: {
-                                    HStack(spacing: 13) {
-                                        Orb(seed: i + 3, size: 42)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(s.title).font(.system(size: 15, weight: .semibold))
-                                                .foregroundColor(Theme.ink).lineLimit(1)
-                                            Text(store.accounts.first { $0.id == s.accountKey }?.displayName ?? "")
-                                                .font(.system(size: 13)).foregroundColor(Theme.muted)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(Theme.faint)
-                                    }.contentShape(Rectangle())
-                                }
-                                deleteBtn { Task { await store.deleteSession(s) } }
-                            }.padding(14)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 16).padding(.bottom, 16)
-        }
-        .refreshable { await store.refreshAll() }
-        .task { await store.refreshSpaces(); await store.refreshSessions() }
-        .sheet(item: $selectedSpace) { s in
-            SpaceDetailView(space: s) {
-                if let a = store.accounts.first(where: { $0.id == s.accountKey }) {
-                    selectedSpace = nil
-                    chatTarget = ChatTarget(account: a,
-                                            sessionId: s.sessionId.isEmpty ? nil : s.sessionId,
-                                            title: s.name)
-                }
-            }
-        }
-    }
-    private func deleteBtn(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: "trash").font(.system(size: 16)).foregroundColor(Theme.danger)
-                .frame(width: 40, height: 40)
-                .background(Theme.danger.opacity(0.12)).clipShape(Circle())
-        }
-    }
-}
-
-struct SpaceDetailView: View {
-    @EnvironmentObject var store: RelayStore
-    @Environment(\.dismiss) var dismiss
-    var space: SpaceItem
-    var onOpenChat: () -> Void
-    var body: some View {
-        ZStack {
-            BgView(name: "bg-spaces")
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    ZStack {
-                        LinearGradient(colors: [Theme.cyan.opacity(0.35), Theme.blue.opacity(0.25)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                        Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 30)).foregroundColor(Theme.cyan)
-                    }.frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 20))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(space.name.isEmpty ? "空间" : space.name)
-                            .font(.system(size: 22, weight: .heavy)).foregroundColor(Theme.ink)
-                        Text(space.desc.isEmpty ? "已建好" : space.desc)
-                            .font(.system(size: 14)).foregroundColor(Theme.muted)
-                    }
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Image(systemName: "xmark").font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Theme.ink).frame(width: 38, height: 38)
-                            .background(Theme.chip).clipShape(Circle())
-                    }
-                }
-                GlassCard {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("所属账号：\(accountName)").foregroundColor(Theme.ink)
-                        Text("状态：\(space.status == "running" || space.status == "building" ? "正在建" : space.status == "failed" ? "没建成" : "已建好")")
-                            .foregroundColor(Theme.muted)
-                        Text("中转：已连接")
-                            .font(.system(size: 13)).foregroundColor(Theme.faint)
-                    }.font(.system(size: 15)).padding(16)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if let url = URL(string: space.url), space.url.hasPrefix("http") {
-                    Link(destination: url) {
-                        Text("打开空间").font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white).frame(maxWidth: .infinity)
-                            .padding(.vertical, 15).background(Theme.grad).clipShape(Capsule())
-                    }
-                }
-                Button { onOpenChat() } label: {
-                    Text("打开所在旁聊").font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(space.url.hasPrefix("http") ? Theme.ink : .white)
-                        .frame(maxWidth: .infinity).padding(.vertical, 15)
-                        .background(space.url.hasPrefix("http")
-                            ? AnyShapeStyle(Theme.chip) : AnyShapeStyle(Theme.grad))
-                        .clipShape(Capsule())
-                }
-                Text("空间本体在官方 Muse 里打开；这里可进它所在的旁聊继续改。")
-                    .font(.system(size: 13)).foregroundColor(Theme.faint)
-                Spacer()
-            }.padding(20)
-        }
-        .preferredColorScheme(Theme.scheme)
-    }
-    private var accountName: String {
-        store.accounts.first { $0.id == space.accountKey }?.displayName ?? "未知账号"
     }
 }
 
