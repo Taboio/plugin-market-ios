@@ -370,17 +370,22 @@ let asset = AVURLAsset(url: url, options: [
 "AVURLAssetHTTPHeaderFieldsKey": ["Authorization": "Bearer \(token)"]])
 return AVPlayerItem(asset: asset)
 }
-func loadMedia(accountKey: String, path: String) async {
+@discardableResult
+func loadMedia(accountKey: String, path: String) async -> Bool {
 let lower = path.lowercased()
-if lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".m4v") { return }
+if lower.contains(".mp4") || lower.contains(".mov") || lower.contains(".m4v") { return false }
 let key = accountKey + "|" + path
-guard mediaCache[key] == nil,
-let a = accounts.first(where: { $0.id == accountKey}) else { return}
+if mediaCache[key] != nil { return true }
+if path.hasPrefix("local:") { return false }
+// 用户自己发的图 accountKey 为空，用任意在线账号的中转拉
+guard let a = accounts.first(where: { $0.id == accountKey}) ?? accounts.first else { return false }
 let full = path.hasPrefix("/") ? path : "/api/accounts/\(a.accountId)/media?url=\(path.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed) ?? path)"
-if let d = await apiData(a.endpoint, full) {
+if let d = await apiData(a.endpoint, full), UIImage(data: d) != nil {
 if mediaCache.count > 80 { mediaCache.removeAll() } // 防图片缓存无限涨拖卡
 mediaCache[key] = d
+return true
 }
+return false
 }
 
 // MARK: 单聊
@@ -408,7 +413,7 @@ var occurrence: [String: Int] = [:]
 for m in obj.arr("messages") {
 let text = m.str("text", "content"); if text.isEmpty && m.arr("media").isEmpty && Self.optionLabels(m).isEmpty { continue}
 let seedBase = listKey + "|" + m.str("role") + "|" + Self.normalizeText(text)
-+ "|" + mediaPaths(m).map { ($0 as NSString).lastPathComponent }.joined(separator: ",")
++ "|" + mediaPaths(m).map { Self.mediaKey($0) }.joined(separator: ",")
 let occ = occurrence[seedBase, default: 0]; occurrence[seedBase] = occ + 1
 msgs.append(Msg(id: m.str("id").isEmpty ? Self.stableMsgId(seedBase + "|\(occ)") : m.str("id"),
 role: m.str("role").isEmpty ? "assistant" : m.str("role"),
@@ -424,8 +429,8 @@ if c.id == l.id { return true }
 guard c.role == l.role else { return false }
 let ct = Self.normalizeText(c.text)
 if !lt.isEmpty && !ct.isEmpty && (ct == lt || ct.hasPrefix(lt) || lt.hasPrefix(ct)) { return true }
-return lt.isEmpty && !Set(c.mediaPaths.map { ($0 as NSString).lastPathComponent })
-.isDisjoint(with: l.mediaPaths.map { ($0 as NSString).lastPathComponent })
+return lt.isEmpty && !Set(c.mediaPaths.map { Self.mediaKey($0) })
+.isDisjoint(with: l.mediaPaths.map { Self.mediaKey($0) })
 }
 }
 chatMessages[listKey] = dedupMsgs(cleaned + local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 }, contentWindow: 0)
@@ -437,7 +442,19 @@ await loadChat(a, sessionId: sessionId, markRead: false)
 }
 private func mediaPaths(_ m: [String: Any]) -> [String] {
 var out: [String] = []
-func add(_ p: String) { if !p.isEmpty { out.append(p) } }
+func add(_ raw: String) {
+var p = raw
+// 旧中转会把整段文字（含 [image:... 路径] 标记）塞进 url，
+// 解码后带空格的只取里面的 workspace 路径，不然图片永远加载中
+let decoded = p.removingPercentEncoding ?? p
+if decoded.contains(" ") || decoded.contains("\n") {
+if let r = decoded.range(of: "workspace/") {
+let tail = decoded[r.lowerBound...].prefix { !$0.isWhitespace && $0 != "]" && $0 != ")" }
+p = String(tail)
+} else { return }
+}
+if !p.isEmpty { out.append(p) }
+}
 for key in ["media", "resources", "attachments", "images", "files"] {
 if let arr = m[key] as? [Any] {
 for item in arr {
@@ -467,8 +484,22 @@ if p.contains(".") { add(String(p)) }
 }
 }
 var seenBase = Set<String>(); var dedup: [String] = []
-for p in out { let b = (p as NSString).lastPathComponent; if seenBase.insert(b).inserted { dedup.append(p) } }
+for p in out { let b = Self.mediaKey(p); if seenBase.insert(b).inserted { dedup.append(p) } }
 return dedup
+}
+// 图片身份键：relay_path 里的 url 参数解码出真实路径再比对。
+// 只比文件名会把不同目录同名图当同一张（串图/吞图），
+// relay_path 与原始路径两种形态解码后是同一个键。
+static func mediaKey(_ path: String) -> String {
+var p = path
+if let r = p.range(of: "url=") {
+p = String(p[r.upperBound...]).removingPercentEncoding ?? String(p[r.upperBound...])
+} else if let r = p.range(of: "path=") {
+p = String(p[r.upperBound...]).removingPercentEncoding ?? String(p[r.upperBound...])
+}
+if p.hasPrefix("sandbox://") { p = String(p.dropFirst("sandbox://".count)) }
+while p.hasPrefix("/") { p = String(p.dropFirst()) }
+return p.lowercased()
 }
 // 文本去重：整段重复、逐句重复、逐行重复都压掉（定稿/历史拼接常见）
 static func stripInjectedText(_ raw: String) -> String {
@@ -537,7 +568,7 @@ var seenMedia: [String: Date] = [:]
 for var m in msgs {
 m.text = Self.normalizeText(m.text)
 m.mediaPaths = m.mediaPaths.filter { p in
-guard let prev = seenMedia[m.accountKey + "|" + (p as NSString).lastPathComponent] else { return true }
+guard let prev = seenMedia[m.accountKey + "|" + Self.mediaKey(p)] else { return true }
 return abs(prev.timeIntervalSince(m.time)) > 600
 }
 if m.text.isEmpty && m.mediaPaths.isEmpty && m.options.isEmpty { continue }
@@ -549,7 +580,7 @@ if out[i].options.isEmpty { out[i].options = m.options }
 continue
 }
 let key = m.text.isEmpty
-? m.role + "|" + m.accountKey + "|media|" + m.mediaPaths.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",") + "|opts|" + m.options.joined(separator: ",")
+? m.role + "|" + m.accountKey + "|media|" + m.mediaPaths.map { Self.mediaKey($0) }.sorted().joined(separator: ",") + "|opts|" + m.options.joined(separator: ",")
 : m.role + "|" + m.accountKey + "|" + m.text
 if let i = keptByKey[key] {
 let adjacent = i == out.count - 1
@@ -557,14 +588,14 @@ if adjacent || (contentWindow > 0 && abs(out[i].time.timeIntervalSince(m.time)) 
 if out[i].options.isEmpty { out[i].options = m.options }
 for p in m.mediaPaths where !out[i].mediaPaths.contains(p) {
 out[i].mediaPaths.append(p)
-seenMedia[m.accountKey + "|" + (p as NSString).lastPathComponent] = m.time
+seenMedia[m.accountKey + "|" + Self.mediaKey(p)] = m.time
 }
 continue
 }
 }
 keptByKey[key] = out.count
 seenIds.insert(m.id)
-for p in m.mediaPaths { seenMedia[m.accountKey + "|" + (p as NSString).lastPathComponent] = m.time }
+for p in m.mediaPaths { seenMedia[m.accountKey + "|" + Self.mediaKey(p)] = m.time }
 out.append(m)
 }
 return out
@@ -579,8 +610,14 @@ func sendChat(_ a: RelayAccount, text: String, image: Data?, sessionId: String? 
 let sid = sessionId ?? appSessionId(a)
 let listKey = sessionId == nil ? a.id : a.id + "|" + sid
 var list = chatMessages[listKey] ?? []
+var localPaths: [String] = []
+if let image {
+let lp = "local:" + UUID().uuidString
+mediaCache[a.id + "|" + lp] = image
+localPaths = [lp]
+}
 list.append(Msg(id: UUID().uuidString, role: "user", text: text,
-accountKey: a.id, sessionId: sid))
+accountKey: a.id, sessionId: sid, mediaPaths: localPaths))
 chatMessages[listKey] = list
 replying.insert(a.id)
 var body: [String: Any] = ["session_id": sid, "message": text]
@@ -729,8 +766,8 @@ if c.id == l.id { return true }
 guard c.role == l.role && c.accountKey == l.accountKey else { return false }
 let ct = Self.normalizeText(c.text)
 if !lt.isEmpty && !ct.isEmpty && (ct == lt || ct.hasPrefix(lt) || lt.hasPrefix(ct)) { return true }
-return lt.isEmpty && !Set(c.mediaPaths.map { ($0 as NSString).lastPathComponent })
-.isDisjoint(with: l.mediaPaths.map { ($0 as NSString).lastPathComponent })
+return lt.isEmpty && !Set(c.mediaPaths.map { Self.mediaKey($0) })
+.isDisjoint(with: l.mediaPaths.map { Self.mediaKey($0) })
 }
 }
 let keptLocal = local.filter { !$0.done || Date().timeIntervalSince($0.time) < 180 }
@@ -755,21 +792,25 @@ let (code, obj) = await api(a.endpoint, "GET",
 guard code == 200 else { continue }
 let lastTime = out.filter { $0.accountKey == a.id }.map { $0.time }.max() ?? Date()
 var extra: [Msg] = []
-for (idx, m) in obj.arr("messages").enumerated() {
+let histMsgs = obj.arr("messages")
+for (idx, m) in histMsgs.enumerated() {
 let role = m.str("role").isEmpty ? "assistant" : m.str("role")
 let text = Self.normalizeText(m.str("text", "content"))
 let media = mediaPaths(m)
 if text.isEmpty && media.isEmpty { continue }
-let mediaBases = Set(media.map { ($0 as NSString).lastPathComponent })
+let mediaBases = Set(media.map { Self.mediaKey($0) })
 if let i = out.firstIndex(where: {
 (role == "user" ? $0.accountKey.isEmpty : $0.accountKey == a.id) && $0.role == role
 && ((!text.isEmpty && Self.normalizeText($0.text) == text)
-|| !mediaBases.isEmpty && !Set($0.mediaPaths.map { ($0 as NSString).lastPathComponent }).isDisjoint(with: mediaBases))
+|| !mediaBases.isEmpty && !Set($0.mediaPaths.map { Self.mediaKey($0) }).isDisjoint(with: mediaBases))
 }) {
 for p in media where !out[i].mediaPaths.contains(p) { out[i].mediaPaths.append(p) }
 continue
 }
-// 只补官方端独有的用户消息和带图消息，避免把整段历史重复灌进群
+// 只补官方端独有的用户消息和带图消息，避免把整段历史重复灌进群。
+// 只认历史尾部最近几条：更早的图是旧图，补进来会以新图姿态
+// 弹到群尾（串图），宁可不补。
+guard idx >= histMsgs.count - 6 else { continue }
 guard role == "user" || !media.isEmpty else { continue }
 extra.append(Msg(id: Self.stableMsgId("gh|" + a.id + "|" + sid + "|" + role + "|" + text + "|" + mediaBases.sorted().joined(separator: ",")),
 role: role, text: text,
@@ -821,8 +862,14 @@ return $0.seq < $1.seq
 func sendGroup(text: String, mention: RelayAccount?, image: Data?) async {
 if groupIdsByEndpoint.isEmpty { await ensureGroup() }
 guard !groupIdsByEndpoint.isEmpty else { showToast("群还没建好，先添加账号"); return}
+var localPaths: [String] = []
+if let image {
+let lp = "local:" + UUID().uuidString
+mediaCache["|" + lp] = image
+localPaths = [lp]
+}
 groupMessages.append(Msg(id: UUID().uuidString, role: "user", text: text,
-accountKey: "", sessionId: ""))
+accountKey: "", sessionId: "", mediaPaths: localPaths))
 // @单选只派到该账号所在分片；不@则所有分片并行派发
 let targets = mention.map { [$0]} ?? accounts
 targets.forEach { replying.insert($0.id); pendingGroupAccounts.insert($0.id) }
@@ -1035,7 +1082,7 @@ let direct = payload.str("relay_path", "url", "path")
 if !direct.isEmpty { paths.append(direct) }
 paths.append(contentsOf: mediaPaths(payload))
 var seenBase = Set<String>()
-for p in paths where seenBase.insert((p as NSString).lastPathComponent).inserted {
+for p in paths where seenBase.insert(Self.mediaKey(p)).inserted {
 attachMedia(accountKey: accountKey, sessionId: sessionId,
 groupId: eventGroupId, path: p)
 }
@@ -1114,7 +1161,7 @@ let mid = payload.str("message_id")
 // 去重：同一 message_id 或同账号同文只收一次
 let media = mediaPaths(payload)
 let opts = Self.optionLabels(payload)
-let mediaBases = media.map { ($0 as NSString).lastPathComponent }.sorted().joined(separator: ",")
+let mediaBases = media.map { Self.mediaKey($0) }.sorted().joined(separator: ",")
 let fingerprint = "\(accountKey)|\(sessionId)|\(text)|\(mediaBases)|\(opts.joined(separator: ","))"
 let key = accountKey + "|" + sessionId + "|" + groupId
 let streamId = streamMsgId[key]
@@ -1189,10 +1236,10 @@ chatMessages[lk] = dedupMsgs(list)
 }
 }
 private func attachMedia(accountKey: String, sessionId: String, groupId: String, path: String) {
-let base = (path as NSString).lastPathComponent
+let base = Self.mediaKey(path)
 if isGroupEvent(groupId) {
 let already = groupMessages.contains {
-$0.accountKey == accountKey && $0.mediaPaths.contains { ($0 as NSString).lastPathComponent == base }
+$0.accountKey == accountKey && $0.mediaPaths.contains { Self.mediaKey($0) == base }
 }
 if !already {
 if let i = groupMessages.lastIndex(where: { $0.accountKey == accountKey && !$0.done })
@@ -1208,7 +1255,7 @@ sessionId: sessionId, mediaPaths: [path]))
 let lk = chatListKey(accountKey: accountKey, sessionId: sessionId)
 var list = chatMessages[lk] ?? []
 let already = list.contains {
-$0.mediaPaths.contains { ($0 as NSString).lastPathComponent == base }
+$0.mediaPaths.contains { Self.mediaKey($0) == base }
 }
 if !already {
 if let i = list.lastIndex(where: { $0.role == "assistant" }) {
