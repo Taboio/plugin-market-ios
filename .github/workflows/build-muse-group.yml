@@ -1,0 +1,106 @@
+name: Build MuseGroup
+
+on:
+  push:
+    branches: [muse-group-build]
+    paths:
+      - "muse-group/**"
+      - ".github/workflows/build-muse-group.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-muse-group-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA + simulator app
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          for v in 16.4 16.3 16.2 16.1 16; do
+            if [ -d "/Applications/Xcode_$v.app" ]; then sudo xcode-select -s "/Applications/Xcode_$v.app/Contents/Developer"; break; fi
+          done
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate app icon and launch image
+        run: |
+          python3 -m pip install --quiet --break-system-packages pillow
+          python3 muse-group/scripts/make_icon.py
+
+      - name: Generate project
+        run: xcodegen generate --spec muse-group/project.yml
+
+      - name: Download iOS platform
+        run: xcodebuild -downloadPlatform iOS || true
+
+      - name: Archive (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project muse-group/MuseGroup.xcodeproj \
+            -scheme MuseGroup \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            -archivePath muse-group/build/MuseGroup.xcarchive \
+            archive
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          cp -R muse-group/build/MuseGroup.xcarchive/Products/Applications/MuseGroup.app Payload/
+          zip -qr MuseGroup-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh MuseGroup-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseGroup-unsigned
+          path: MuseGroup-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Build for iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project muse-group/MuseGroup.xcodeproj \
+            -scheme MuseGroup \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            -derivedDataPath muse-group/build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Verify simulator .app
+        run: |
+          set -euo pipefail
+          APP_PATH="muse-group/build/DerivedData/Build/Products/Debug-iphonesimulator/MuseGroup.app"
+          test -d "$APP_PATH"
+          plutil -p "$APP_PATH/Info.plist" | grep -E "CFBundleIdentifier|CFBundleDisplayName|CFBundleExecutable" || true
+          lipo -info "$APP_PATH/MuseGroup" || true
+          ls -lh "$APP_PATH"
+
+      - name: Upload simulator .app
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseGroup-simulator
+          path: muse-group/build/DerivedData/Build/Products/Debug-iphonesimulator/*.app
+          if-no-files-found: error
