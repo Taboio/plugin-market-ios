@@ -101,3 +101,9 @@ def make_launch():
 if __name__ == "__main__":
     make_icons()
     make_launch()
+    # 内置素材包（壁纸/表情包/预设头像/插图）顺带生成，CI 流程不用改
+    try:
+        import make_assets
+        make_assets.main()
+    except Exception as exc:  # 素材生成失败不能挡打包，但要喊出来
+        print("WARNING make_assets failed:", exc)
