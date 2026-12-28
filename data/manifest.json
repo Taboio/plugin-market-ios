@@ -1,6 +1,6 @@
 {
  "version": 1,
- "updatedAt": "2026-12-24 08:04",
+ "updatedAt": "2026-12-28 08:00",
  "categories": {
   "ai-maestro": "智能体管理",
   "ai-research": "AI 研究",
@@ -32,7 +32,12 @@
   "video": "视频",
   "web-data": "网页数据",
   "web-development": "网页开发",
-  "workflow-automation": "自动化流程"
+  "workflow-automation": "自动化流程",
+  "audio": "audio",
+  "design": "design",
+  "education": "education",
+  "genealogy": "genealogy",
+  "research": "research"
  },
  "keywords": {
   "视频": "video",
